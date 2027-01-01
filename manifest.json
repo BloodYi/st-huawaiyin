@@ -1,0 +1,12 @@
+{
+  "display_name": "画外音 · 配图和配音",
+  "loading_order": 90,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "css": "style.css",
+  "author": "BloodYi",
+  "version": "1.0.0",
+  "homePage": "https://github.com/BloodYi/st-huawaiyin",
+  "auto_update": false
+}

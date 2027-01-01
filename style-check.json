@@ -1,0 +1,642 @@
+{
+ "date": "2027-01-01",
+ "how": "每个画风用同样的两个场景出图（rain：雨夜两人共伞，竖图；sword：庭院拔剑，横图），再让看不到画风名的识图模型 gemini-3.8-flash 从全部画风里认是哪一种（exact），并逐项核对画面内容（content）。",
+ "dropped": {
+  "nai-ink": "NovelAI 水墨：改了四版，仍常被认成素描或漫画，没有收录"
+ },
+ "note": "paint2d、retro2d 后来改过提示词，改后只在 Banana 上复测过，所以没有列 GPT 的结果。单色画风会去掉画面里的颜色词，内容核对里按颜色描述的几项（红伞、米色开衫）因此不算对。",
+ "styles": {
+  "donghua3d": {
+   "name": "3D 国漫",
+   "gemini-nano-banana-3": [
+    {
+     "scene": "rain",
+     "judged": "donghua3d",
+     "exact": true,
+     "content": "8/8"
+    },
+    {
+     "scene": "sword",
+     "judged": "donghua3d",
+     "exact": true,
+     "content": "8/8"
+    }
+   ],
+   "gpt-image (Codex)": [
+    {
+     "scene": "rain",
+     "judged": "otome3d",
+     "exact": false,
+     "content": "8/8"
+    },
+    {
+     "scene": "sword",
+     "judged": "donghua3d",
+     "exact": true,
+     "content": "8/8"
+    }
+   ]
+  },
+  "otome3d": {
+   "name": "3D 乙游 CG",
+   "gemini-nano-banana-3": [
+    {
+     "scene": "rain",
+     "judged": "otome3d",
+     "exact": true,
+     "content": "8/8"
+    },
+    {
+     "scene": "sword",
+     "judged": "donghua3d",
+     "exact": false,
+     "content": "8/8"
+    }
+   ],
+   "gpt-image (Codex)": [
+    {
+     "scene": "rain",
+     "judged": "otome3d",
+     "exact": true,
+     "content": "8/8"
+    }
+   ]
+  },
+  "toon3d": {
+   "name": "3D 卡通电影",
+   "gemini-nano-banana-3": [
+    {
+     "scene": "rain",
+     "judged": "toon3d",
+     "exact": true,
+     "content": "8/8"
+    },
+    {
+     "scene": "sword",
+     "judged": "toon3d",
+     "exact": true,
+     "content": "8/8"
+    }
+   ],
+   "gpt-image (Codex)": [
+    {
+     "scene": "rain",
+     "judged": "toon3d",
+     "exact": true,
+     "content": "8/8"
+    }
+   ]
+  },
+  "figure3d": {
+   "name": "3D 手办",
+   "gemini-nano-banana-3": [
+    {
+     "scene": "rain",
+     "judged": "figure3d",
+     "exact": true,
+     "content": "8/8"
+    },
+    {
+     "scene": "sword",
+     "judged": "figure3d",
+     "exact": true,
+     "content": "8/8"
+    }
+   ],
+   "gpt-image (Codex)": [
+    {
+     "scene": "sword",
+     "judged": "figure3d",
+     "exact": true,
+     "content": "8/8"
+    }
+   ]
+  },
+  "clay3d": {
+   "name": "黏土定格",
+   "gemini-nano-banana-3": [
+    {
+     "scene": "rain",
+     "judged": "clay3d",
+     "exact": true,
+     "content": "8/8"
+    },
+    {
+     "scene": "sword",
+     "judged": "clay3d",
+     "exact": true,
+     "content": "8/8"
+    }
+   ],
+   "gpt-image (Codex)": [
+    {
+     "scene": "rain",
+     "judged": "clay3d",
+     "exact": true,
+     "content": "8/8"
+    }
+   ]
+  },
+  "anime2d": {
+   "name": "2D 动画截图",
+   "gemini-nano-banana-3": [
+    {
+     "scene": "rain",
+     "judged": "anime2d",
+     "exact": true,
+     "content": "8/8"
+    },
+    {
+     "scene": "sword",
+     "judged": "novel2d",
+     "exact": false,
+     "content": "8/8"
+    }
+   ],
+   "gpt-image (Codex)": [
+    {
+     "scene": "sword",
+     "judged": "anime2d",
+     "exact": true,
+     "content": "8/8"
+    }
+   ]
+  },
+  "novel2d": {
+   "name": "2D 轻小说插画",
+   "gemini-nano-banana-3": [
+    {
+     "scene": "rain",
+     "judged": "novel2d",
+     "exact": true,
+     "content": "8/8"
+    },
+    {
+     "scene": "sword",
+     "judged": "novel2d",
+     "exact": true,
+     "content": "8/8"
+    }
+   ],
+   "gpt-image (Codex)": [
+    {
+     "scene": "rain",
+     "judged": "novel2d",
+     "exact": true,
+     "content": "8/8"
+    }
+   ]
+  },
+  "paint2d": {
+   "name": "2D 厚涂",
+   "gemini-nano-banana-3": [
+    {
+     "scene": "rain",
+     "judged": "paint2d",
+     "exact": true,
+     "content": "8/8"
+    },
+    {
+     "scene": "sword",
+     "judged": "paint2d",
+     "exact": true,
+     "content": "8/8"
+    }
+   ]
+  },
+  "retro2d": {
+   "name": "90 年代赛璐璐",
+   "gemini-nano-banana-3": [
+    {
+     "scene": "rain",
+     "judged": "retro2d",
+     "exact": true,
+     "content": "8/8"
+    },
+    {
+     "scene": "sword",
+     "judged": "retro2d",
+     "exact": true,
+     "content": "8/8"
+    }
+   ]
+  },
+  "chibi2d": {
+   "name": "Q 版贴纸",
+   "gemini-nano-banana-3": [
+    {
+     "scene": "rain",
+     "judged": "chibi2d",
+     "exact": true,
+     "content": "8/8"
+    },
+    {
+     "scene": "sword",
+     "judged": "chibi2d",
+     "exact": true,
+     "content": "8/8"
+    }
+   ],
+   "gpt-image (Codex)": [
+    {
+     "scene": "sword",
+     "judged": "chibi2d",
+     "exact": true,
+     "content": "8/8"
+    }
+   ]
+  },
+  "watercolor": {
+   "name": "水彩绘本",
+   "gemini-nano-banana-3": [
+    {
+     "scene": "rain",
+     "judged": "watercolor",
+     "exact": true,
+     "content": "8/8"
+    },
+    {
+     "scene": "sword",
+     "judged": "watercolor",
+     "exact": true,
+     "content": "8/8"
+    }
+   ],
+   "gpt-image (Codex)": [
+    {
+     "scene": "rain",
+     "judged": "watercolor",
+     "exact": true,
+     "content": "8/8"
+    }
+   ]
+  },
+  "ink": {
+   "name": "国风水墨",
+   "gemini-nano-banana-3": [
+    {
+     "scene": "rain",
+     "judged": "watercolor",
+     "exact": false,
+     "content": "8/8"
+    },
+    {
+     "scene": "sword",
+     "judged": "ink",
+     "exact": true,
+     "content": "8/8"
+    }
+   ],
+   "gpt-image (Codex)": [
+    {
+     "scene": "rain",
+     "judged": "ink",
+     "exact": true,
+     "content": "8/8"
+    }
+   ]
+  },
+  "oil": {
+   "name": "古典油画",
+   "gemini-nano-banana-3": [
+    {
+     "scene": "rain",
+     "judged": "oil",
+     "exact": true,
+     "content": "8/8"
+    },
+    {
+     "scene": "sword",
+     "judged": "oil",
+     "exact": true,
+     "content": "8/8"
+    }
+   ],
+   "gpt-image (Codex)": [
+    {
+     "scene": "rain",
+     "judged": "oil",
+     "exact": true,
+     "content": "8/8"
+    },
+    {
+     "scene": "sword",
+     "judged": "paint2d",
+     "exact": false,
+     "content": "8/8"
+    }
+   ]
+  },
+  "manga": {
+   "name": "黑白漫画",
+   "gemini-nano-banana-3": [
+    {
+     "scene": "rain",
+     "judged": "manga",
+     "exact": true,
+     "content": "7/8"
+    },
+    {
+     "scene": "sword",
+     "judged": "manga",
+     "exact": true,
+     "content": "5/8"
+    }
+   ],
+   "gpt-image (Codex)": [
+    {
+     "scene": "sword",
+     "judged": "manga",
+     "exact": true,
+     "content": "7/8"
+    }
+   ]
+  },
+  "comic": {
+   "name": "美式漫画",
+   "gemini-nano-banana-3": [
+    {
+     "scene": "rain",
+     "judged": "comic",
+     "exact": true,
+     "content": "8/8"
+    },
+    {
+     "scene": "sword",
+     "judged": "comic",
+     "exact": true,
+     "content": "8/8"
+    }
+   ],
+   "gpt-image (Codex)": [
+    {
+     "scene": "rain",
+     "judged": "comic",
+     "exact": true,
+     "content": "8/8"
+    }
+   ]
+  },
+  "pixel": {
+   "name": "像素画",
+   "gemini-nano-banana-3": [
+    {
+     "scene": "rain",
+     "judged": "pixel",
+     "exact": true,
+     "content": "8/8"
+    },
+    {
+     "scene": "sword",
+     "judged": "pixel",
+     "exact": true,
+     "content": "8/8"
+    }
+   ],
+   "gpt-image (Codex)": [
+    {
+     "scene": "sword",
+     "judged": "pixel",
+     "exact": true,
+     "content": "8/8"
+    }
+   ]
+  },
+  "film": {
+   "name": "电影剧照",
+   "gemini-nano-banana-3": [
+    {
+     "scene": "rain",
+     "judged": "film",
+     "exact": true,
+     "content": "8/8"
+    },
+    {
+     "scene": "sword",
+     "judged": "film",
+     "exact": true,
+     "content": "8/8"
+    }
+   ],
+   "gpt-image (Codex)": [
+    {
+     "scene": "rain",
+     "judged": "film",
+     "exact": true,
+     "content": "8/8"
+    }
+   ]
+  },
+  "nai-anime": {
+   "name": "清透动画",
+   "nai-diffusion-4-5-full": [
+    {
+     "scene": "rain",
+     "judged": "nai-anime",
+     "exact": true,
+     "content": "8/8"
+    },
+    {
+     "scene": "sword",
+     "judged": "nai-anime",
+     "exact": true,
+     "content": "8/8"
+    }
+   ],
+   "nai-diffusion-5-full": [
+    {
+     "scene": "rain",
+     "judged": "nai-anime",
+     "exact": true,
+     "content": "8/8"
+    }
+   ]
+  },
+  "nai-novel": {
+   "name": "轻小说插画",
+   "nai-diffusion-4-5-full": [
+    {
+     "scene": "rain",
+     "judged": "nai-novel",
+     "exact": true,
+     "content": "8/8"
+    },
+    {
+     "scene": "sword",
+     "judged": "nai-novel",
+     "exact": true,
+     "content": "8/8"
+    }
+   ],
+   "nai-diffusion-5-full": [
+    {
+     "scene": "rain",
+     "judged": "nai-novel",
+     "exact": true,
+     "content": "8/8"
+    }
+   ]
+  },
+  "nai-paint": {
+   "name": "厚涂",
+   "nai-diffusion-4-5-full": [
+    {
+     "scene": "rain",
+     "judged": "nai-paint",
+     "exact": true,
+     "content": "8/8"
+    },
+    {
+     "scene": "sword",
+     "judged": "nai-paint",
+     "exact": true,
+     "content": "8/8"
+    }
+   ]
+  },
+  "nai-3d": {
+   "name": "3D 渲染",
+   "nai-diffusion-4-5-full": [
+    {
+     "scene": "rain",
+     "judged": "nai-3d",
+     "exact": true,
+     "content": "8/8"
+    },
+    {
+     "scene": "sword",
+     "judged": "nai-3d",
+     "exact": true,
+     "content": "8/8"
+    }
+   ],
+   "nai-diffusion-5-full": [
+    {
+     "scene": "rain",
+     "judged": "nai-3d",
+     "exact": true,
+     "content": "8/8"
+    }
+   ]
+  },
+  "nai-25d": {
+   "name": "2.5D 半写实",
+   "nai-diffusion-4-5-full": [
+    {
+     "scene": "rain",
+     "judged": "nai-25d",
+     "exact": true,
+     "content": "8/8"
+    },
+    {
+     "scene": "sword",
+     "judged": "nai-3d",
+     "exact": false,
+     "content": "8/8"
+    }
+   ]
+  },
+  "nai-water": {
+   "name": "水彩",
+   "nai-diffusion-4-5-full": [
+    {
+     "scene": "rain",
+     "judged": "nai-water",
+     "exact": true,
+     "content": "8/8"
+    },
+    {
+     "scene": "sword",
+     "judged": "nai-water",
+     "exact": true,
+     "content": "8/8"
+    }
+   ]
+  },
+  "nai-sketch": {
+   "name": "铅笔素描",
+   "nai-diffusion-4-5-full": [
+    {
+     "scene": "rain",
+     "judged": "nai-sketch",
+     "exact": true,
+     "content": "4/8"
+    },
+    {
+     "scene": "sword",
+     "judged": "nai-sketch",
+     "exact": true,
+     "content": "4/8"
+    }
+   ]
+  },
+  "nai-manga": {
+   "name": "黑白漫画",
+   "nai-diffusion-4-5-full": [
+    {
+     "scene": "rain",
+     "judged": "nai-manga",
+     "exact": true,
+     "content": "5/8"
+    },
+    {
+     "scene": "sword",
+     "judged": "nai-manga",
+     "exact": true,
+     "content": "4/8"
+    }
+   ]
+  },
+  "nai-retro": {
+   "name": "90 年代动画",
+   "nai-diffusion-4-5-full": [
+    {
+     "scene": "rain",
+     "judged": "nai-retro",
+     "exact": true,
+     "content": "8/8"
+    },
+    {
+     "scene": "sword",
+     "judged": "nai-retro",
+     "exact": true,
+     "content": "8/8"
+    }
+   ]
+  },
+  "nai-chibi": {
+   "name": "Q 版",
+   "nai-diffusion-4-5-full": [
+    {
+     "scene": "rain",
+     "judged": "nai-chibi",
+     "exact": true,
+     "content": "8/8"
+    },
+    {
+     "scene": "sword",
+     "judged": "nai-chibi",
+     "exact": true,
+     "content": "8/8"
+    }
+   ]
+  },
+  "nai-pixel": {
+   "name": "像素画",
+   "nai-diffusion-4-5-full": [
+    {
+     "scene": "rain",
+     "judged": "nai-pixel",
+     "exact": true,
+     "content": "8/8"
+    },
+    {
+     "scene": "sword",
+     "judged": "nai-pixel",
+     "exact": true,
+     "content": "8/8"
+    }
+   ]
+  }
+ }
+}

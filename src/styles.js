@@ -1,0 +1,78 @@
+// 内置画风。prose：给 GPT / Banana 这类读句子的模型；tags：给 NovelAI。
+// 每一条都用真实接口出过图、再由看不到画风名的识图模型认过，结果写在 style-check.json 里；没认准的没有收进来。
+
+/** look：画面必须长成什么样；avoid：最容易跑偏成什么样。 */
+export const PROSE_STYLES = [
+  {id: 'donghua3d', name: '3D 国漫', group: '3D',
+    look: 'a CGI frame from a high-budget modern Chinese 3D animated series (3D donghua), unmistakably computer-generated and not photographed. Every person and object is a modelled, textured and lit 3D asset from a cinematic game engine: digitally sculpted faces with flawless stylised skin, slightly enlarged eyes and refined, idealised adult proportions, individually simulated glossy hair strands, physically based silk, metal and wood shaders, volumetric light, global illumination, shallow depth of field',
+    avoid: 'a photograph or film still of real actors, natural skin pores, flat 2D drawing, ink outlines, cel shading, painted brushwork'},
+  {id: 'otome3d', name: '3D 乙游 CG', group: '3D',
+    look: 'an in-engine 3D render of an otome game cutscene, like a real-time cinematic from a mobile romance game built in Unreal Engine. The characters are clearly 3D polygon models with volumetric heads and real cast shadows: porcelain doll-smooth shaded skin, large glossy glass-like 3D eyes with ray-traced catchlights, groomed strand-based hair with silky specular bands, tall elegant adult proportions, luxurious cloth simulation with visible weave, pink-gold rim light, lens bokeh and floating light particles',
+    avoid: '2D illustration, drawn or painted faces, any line art, cel shading, light-novel art, childish cartoon proportions, a photograph of real people'},
+  {id: 'toon3d', name: '3D 卡通电影', group: '3D',
+    look: 'a still from a family 3D animated feature film. Rounded, simplified, appealing 3D character models with big expressive eyes, slightly enlarged heads and small noses, soft matte skin, chunky sculpted hair clumps, tactile knitted and cotton fabrics, warm bounced light, playful set design, clean high-quality CGI render',
+    avoid: '2D drawing, outlines, realistic human proportions, photographic skin pores'},
+  {id: 'figure3d', name: '3D 手办', group: '3D',
+    look: 'a studio product photo of a painted PVC anime scale figure. The characters are small plastic collectible statues standing on a round display base, with sculpted solid hair pieces, glossy and matte painted plastic surfaces, fine mould seams, the scene built as a miniature diorama on the base, softbox lighting, seamless studio backdrop, macro lens',
+    avoid: '2D drawing, living people, full-size real location'},
+  {id: 'clay3d', name: '黏土定格', group: '3D',
+    look: 'a frame of handmade stop-motion animation. Characters and set are sculpted from modelling clay with visible fingerprints, tool marks and slightly uneven edges, simple bead-like eyes, thick clay hair, miniature handmade props, practical tabletop lighting with soft real shadows',
+    avoid: '2D drawing, smooth digital CGI, glossy plastic, real people'},
+  {id: 'anime2d', name: '2D 动画截图', group: '2D',
+    look: 'a screenshot from a current high-quality Japanese TV anime. Flat 2D hand-drawn characters with clean thin line art, crisp two-tone cel shading, simple colour fills on skin and hair, expressive anime eyes, a detailed painted background behind them, subtle compositing glow',
+    avoid: '3D render, sculpted volume, realistic skin texture, painterly brush strokes on characters, photograph'},
+  {id: 'novel2d', name: '2D 轻小说插画', group: '2D',
+    look: 'a polished 2D light-novel cover illustration. Delicate coloured line art, luminous layered digital colouring with soft gradients, intricate hair highlights, jewel-like detailed anime eyes, airy light particles, elegant composition, refined illustration finish',
+    avoid: '3D render, photograph, plain flat TV-anime colouring, rough sketch lines'},
+  {id: 'paint2d', name: '2D 厚涂', group: '2D',
+    look: 'a thick-paint 2D digital painting (impasto concept art). Everything is built from big, clearly visible, opaque palette-knife and bristle-brush strokes laid side by side, with no outlines at all; planes of colour instead of smooth blending on faces, hair and clothes, loose abstract strokes dissolving the background and the picture edges, strong light-and-dark value structure, dramatic directional light',
+    avoid: 'line art, clean contour lines, cel shading, smooth airbrushed gradients, 3D render, photograph, light-novel illustration'},
+  {id: 'retro2d', name: '90 年代赛璐璐', group: '2D',
+    look: 'a frame grabbed from an early-1990s hand-painted cel anime, scanned from worn 35mm film. Flat opaque cel paint with exactly one hard-edged shadow tone, thick uneven hand-inked black outlines, angular 90s character design with long pointed chins, sharp spiky fringes, tall narrow eyes and big blocky white hair highlights, faded slightly yellowed colours, airbrushed gouache background, heavy visible film grain, dust specks, halation bloom and slight colour bleeding',
+    avoid: 'clean modern digital anime, thin coloured line art, soft gradients, glossy digital lighting effects, 3D render, photograph'},
+  {id: 'chibi2d', name: 'Q 版贴纸', group: '2D',
+    look: 'a cute 2D chibi sticker illustration. Characters are two to three heads tall with huge heads, tiny simplified bodies and oversized sparkling eyes, thick clean outlines, a white die-cut sticker border around the figures, bright flat colours with minimal shading, simple pastel background',
+    avoid: 'realistic adult proportions, 3D render, detailed realistic background, photograph'},
+  {id: 'watercolor', name: '水彩绘本', group: '手绘',
+    look: 'a traditional watercolour picture-book illustration on cold-pressed paper. Transparent washes with visible pigment blooms, wet-in-wet bleeding edges, granulation and paper grain, loose fine pencil lines beneath the paint, unpainted white paper used for highlights, gentle limited palette',
+    avoid: 'digital cel shading, 3D render, opaque thick paint, photograph'},
+  {id: 'ink', name: '国风水墨', group: '手绘',
+    look: 'a traditional Chinese ink wash painting (shuimo, xieyi freehand style) on raw xuan paper. Almost entirely black ink and grey dilutions: bold calligraphic brush lines that swell and taper, wet ink bleeding into the paper fibres, dry-brush flying-white strokes, splashed-ink masses for dark clothing and buildings, most of the paper left empty as mist, buildings reduced to a few suggestive strokes, and a single small touch of vermilion as the only colour',
+    avoid: 'Western watercolour, pale transparent colour washes, pencil lines, detailed filled-in background, anime rendering, 3D render, photograph'},
+  {id: 'oil', name: '古典油画', group: '手绘',
+    look: 'a photograph of a real nineteenth-century oil painting on canvas hanging in a museum, in the tradition of European salon realism. Faces and hands modelled with soft layered glazes in muted flesh tones like a commissioned portrait, natural human features and small natural eyes, brown umber underpainting showing in the shadows, thick dry ridges of paint on the highlights, coarse canvas weave and fine age cracks visible over the entire surface, amber varnish, low candle-warm earth palette, large quiet dark areas, soft lost edges',
+    avoid: 'fantasy game concept art, digital painting, vivid saturated colour, crisp shiny detail, splashy strokes, anime features, line art, a photograph of a real scene, 3D render'},
+  {id: 'manga', name: '黑白漫画', group: '漫画',
+    look: 'a single black-and-white Japanese manga panel. Pure black ink on white paper, crisp G-pen line art with varied line weight, screentone dot shading, solid black fills, hatching and speed or focus lines where fitting, strictly no colour',
+    avoid: 'any colour, grey digital painting, 3D render, photograph, speech bubbles'},
+  {id: 'comic', name: '美式漫画', group: '漫画',
+    look: 'a single panel of a modern American superhero-era comic book. Bold confident black inks with heavy spotted shadows, strong anatomy, saturated flat colours with hard-edged colour holds, halftone dots in the shading, dynamic camera angle',
+    avoid: 'Japanese anime eyes, 3D render, photograph, soft painting, speech bubbles'},
+  {id: 'pixel', name: '像素画', group: '漫画',
+    look: 'a 16-bit era pixel art scene. Chunky, clearly visible square pixels aligned to a grid, a limited palette of about 32 colours, dithering for gradients, hard pixel edges without anti-aliasing, small sprite-like characters in a detailed pixel environment',
+    avoid: 'smooth gradients, vector lines, 3D render, photograph, high-resolution detail'},
+  {id: 'film', name: '电影剧照', group: '写实',
+    look: 'a live-action film still photographed on a 35mm cinema camera. Real human actors with natural skin texture, pores and stray hairs, real fabric and real locations, motivated practical lighting, anamorphic shallow depth of field, subtle film grain, restrained cinematic colour grade',
+    avoid: 'anime or cartoon features, illustration, 3D render, plastic smooth skin'},
+  {id: 'none', name: '不指定', group: '其它', look: '', avoid: ''},
+];
+
+/**
+ * NovelAI 专用。front 放在最前（画风词越靠前越管用），back 放在画面词后面；
+ * mono：单色画风。画面 tag 里的颜色词（red umbrella）会把颜色带进来，拼提示词时去掉。
+ * quality / uc 是官方质量词、负面预设的档位（黑白漫画不能用「重」：里面有 screentone，会把网点去掉）。
+ */
+export const TAG_STYLES = [
+  {id: 'nai-anime', name: '清透动画', group: '2D', front: '1.3::anime screenshot, anime coloring::, official style, clean lineart, cel shading', back: 'soft lighting, depth of field', negative: 'realistic, 3d, sketch, monochrome, 1.3::letterboxed, pillarboxed, border::', quality: 'standard', uc: 'heavy', scale: 5, cfgRescale: 0},
+  {id: 'nai-novel', name: '轻小说插画', group: '2D', front: '1.2::novel illustration, official art::, intricate details, delicate coloring, detailed eyes', back: 'light particles, soft gradient lighting, beautiful composition', negative: '3d, sketch, flat color, monochrome', quality: 'standard', uc: 'heavy', scale: 5.5, cfgRescale: 0.1},
+  {id: 'nai-paint', name: '厚涂', group: '2D', front: '1.4::painterly, no lineart, visible brushstrokes::, 1.2::impasto, oil painting (medium)::, rich shading', back: 'dramatic lighting, high contrast', negative: '1.2::lineart, cel shading, flat color::, 3d, anime screenshot', quality: 'standard', uc: 'heavy', scale: 5, cfgRescale: 0.2},
+  {id: 'nai-3d', name: '3D 渲染', group: '3D', front: '1.8::3d, 3d render, blender (medium), koikatsu (medium)::, 1.3::subsurface scattering, smooth shading, physically based rendering::, unreal engine, mmd', back: 'volumetric lighting, ray tracing, depth of field', negative: '1.5::lineart, flat color, cel shading, 2d, sketch::, anime screenshot', quality: 'standard', uc: 'heavy', scale: 5, cfgRescale: 0.2},
+  {id: 'nai-25d', name: '2.5D 半写实', group: '3D', front: '1.8::realistic, photorealistic::, 1.3::semi-realistic, detailed skin, skin texture, realistic nose, realistic proportions::, photo-referenced, unreal engine', back: 'cinematic lighting, 1.2::depth of field, blurry background::', negative: '1.6::anime coloring, flat color, cel shading, lineart, outline::, chibi, sketch, big eyes, novel illustration', quality: 'standard', uc: 'heavy', scale: 5, cfgRescale: 0.3},
+  {id: 'nai-water', name: '水彩', group: '手绘', front: '1.5::watercolor (medium), traditional media::, painting (medium), paper texture, color bleeding, wet brush', back: 'white background edges, pale color, soft light', negative: '1.2::cel shading, 3d, anime screenshot::, sharp lineart', quality: 'standard', uc: 'light', scale: 5, cfgRescale: 0.1},
+  {id: 'nai-sketch', name: '铅笔素描', group: '手绘', mono: true, front: '1.6::graphite (medium), pencil sketch, traditional media::, 1.3::greyscale, monochrome::, 1.2::sketch, rough pencil strokes, hatching::, a graphite pencil drawing on textured white paper', back: 'detailed background, paper texture', negative: '1.5::color, spot color::, 1.4::screentones, halftone, ink (medium), manga, 3d, cel shading, black background::', quality: 'none', uc: 'light', scale: 5.5, cfgRescale: 0},
+  {id: 'nai-manga', name: '黑白漫画', group: '漫画', mono: true, front: '1.4::monochrome, greyscale::, 1.2::manga, screentones, ink (medium)::, clean lineart, high contrast', back: 'detailed background', negative: '1.5::color, spot color, partially colored::, 3d, realistic, sketch, speech bubble, multiple views, comic page, border', quality: 'none', uc: 'light', scale: 5.5, cfgRescale: 0},
+  {id: 'nai-retro', name: '90 年代动画', group: '2D', front: '1.5::1990s (style), retro artstyle, anime screenshot::, 1.2::film grain, muted color::, cel shading', back: 'vhs artifacts, soft glow', negative: '1.2::modern, 3d, realistic, gradient::, sketch, 1.3::letterboxed, pillarboxed, border::', quality: 'none', uc: 'light', scale: 5.5, cfgRescale: 0},
+  {id: 'nai-chibi', name: 'Q 版', group: '2D', front: '1.6::chibi, chibi only::, 1.2::super deformed, thick outlines, flat color::, cute', back: 'simple background, pastel colors', negative: '1.3::realistic, 3d, tall, mature, detailed background::', quality: 'standard', uc: 'light', scale: 5.5, cfgRescale: 0},
+  {id: 'nai-pixel', name: '像素画', group: '漫画', front: '1.6::pixel art, 16-bit, pixelated::, dithering, limited palette, retro game sprite', back: '', negative: '1.3::smooth, 3d, realistic, lineart::', quality: 'none', uc: 'light', scale: 5.5, cfgRescale: 0},
+  {id: 'nai-none', name: '不指定', group: '其它', front: '', back: '', negative: '', quality: 'standard', uc: 'heavy', scale: 5, cfgRescale: 0},
+];

@@ -1,0 +1,104 @@
+// 「提示词」入口：把正文交给文字模型，拿回分镜（要画什么）和台词（谁在说、什么语气）。
+// 每个画面同时写英文句子和 danbooru tag，换引擎重画时不用再请一次模型。
+import {customRequest, listModels} from './core/llm.js';
+import {ctx, tavernFetch} from './tavern.js';
+import {keyOf} from './settings.js';
+
+const PROSE_RULE = `【scene 和 act：给 GPT、Banana 看的英文句子】
+· scene 只写环境：地点、时间、天气、光从哪来、镜头远近和角度、画面里的关键物件。30～60 个英文词。
+· act 只写这个人此刻的样子：穿什么（写出颜色和款式；从正文里找，没写就按身份和场合定一身）、姿势、手在做什么、看向哪里、表情。20～40 个英文词。
+· 写看得见的东西，不写心理、声音、气味、比喻；正文没写的裸露不要自己加；不写画风、画质、镜头型号，这些由插件加。`;
+const TAG_RULE = `【tags：给 NovelAI、ComfyUI 看的 danbooru tag】
+· 全小写英文，逗号分隔，用 danbooru 上真有的 tag，不写句子，不写人名。
+· 画面那一栏：先写人数（1girl, 1boy / 2girls / solo…），再写地点、时间、天气、光线、构图（cowboy shot, from side, wide shot…）、两个人之间的动作。10～20 个。
+· 人物那一栏：这个人的衣着、姿势、手部动作、视线、表情。8～15 个。有固定外貌的角色不要再写发色、瞳色、发型。
+· 两个人互动时，动作发起的一方写 source#动作，承受的一方写 target#动作，两个人一起做的写 mutual#动作。
+· 不写画师、画质词和负面词，插件会加。`;
+export const RULES = {prose: PROSE_RULE, tags: TAG_RULE};
+
+const SHAPE = {
+  shots: `"shots":[{"anchor":"画面对应的正文原句，连续 8～25 个字，一字不差地抄","title":"中文，10 字以内","aspect":"portrait 或 landscape 或 square","scene":"英文句子","tags":"danbooru tag","people":[{"name":"正文里的名字","at":"left / right / center / front / back","act":"英文句子","tags":"danbooru tag"}]}]`,
+  cast: `"cast":[{"name":"名字","sex":"女 或 男","look":"英文句子，只写固定外貌","tags":"danbooru tag，只写固定外貌"}]`,
+  lines: `"lines":[{"say":"正文里的台词原话，一字不差，不带引号","who":"说话人的名字","sex":"女 或 男","mood":"两三个字的语气","speak":"要念出来的文字，不带引号","fx":""}]`,
+};
+const LANGUAGE = {zh: '中文', ja: '日语', en: '英语', ko: '韩语', yue: '粤语'};
+
+export function planMessages({text, before = [], count = 2, want = {shots: true, lines: false}, cast = [], writer = {}, aspect = 'auto', language = 'zh', wish = '', addCast = true, me = ''}) {
+  const names = cast.map(c => c.name).filter(Boolean), parts = ['你是动画剧组的分镜师兼配音导演。读一段已经写好的正文，按要求整理成 JSON。不续写、不改写正文。'];
+  if (want.shots) {
+    parts.push(`【分镜】挑出最值得画的 ${count} 个瞬间${count > 1 ? '，彼此要明显不同，按正文先后排' : ''}：人物登场、关键动作、情绪到顶点、两人有互动、场景转换。一个画面只定格一个瞬间，不要把前后两个动作写进同一张。
+· 同一场戏里，同一个人在每张图里穿的一样：衣服的款式和颜色用同样的词写，正文写明换了才换。
+· 画面里只放这一刻真正在场、看得见的人，最多 4 个；没有人就把 people 留空。「你」指的是主角${me ? `「${me}」，name 就写「${me}」；` : '本人，'}正文用第二人称时，镜头可以从旁观者角度看到主角。
+· anchor 必须能在正文里原样找到，插件靠它决定图片放在哪一段后面。
+${aspect === 'auto' ? '· 单人、全身、竖向动作用 portrait；两人以上并排、大场景用 landscape；特写、对坐可以用 square。' : `· aspect 一律写 ${aspect}，按这个画幅构图。`}`);
+    parts.push(String(writer.prose || '').trim() || PROSE_RULE, String(writer.tags || '').trim() || TAG_RULE);
+    if (names.length) parts.push(`【已经有固定外貌的角色】${names.join('、')}\n这些人的外貌由插件补上，act 和 tags 里只写衣着、动作、表情；name 必须用上面的写法。`);
+    if (addCast) parts.push(`【新角色】画面里出现了上面没有的、有名字的人，就在 cast 里给他建档：年龄感、体型、发色发型、瞳色、脸上的特征；正文没写的按人设合理补全，以后每张图都照这个画。look 用英文句子，tags 用 danbooru tag（开头写 1girl 或 1boy）。没有新角色就写 "cast":[]。`);
+  }
+  if (want.lines) parts.push(`【台词】找出正文里每一句真正说出口的话（一般在引号里），旁白、动作、心里想的都不要；按先后顺序，一句一条，一句都不漏。
+· who 写说话人的名字，不写「他」「她」「你」；${names.length ? `已有的名字：${names.join('、')}。` : ''}
+· mood 写这句话的语气，比如 开心、委屈、冷淡、压低声音、撒娇。
+· speak 用${LANGUAGE[language] || language}写：${language === 'zh' ? '和原话一样，只删掉念不出来的符号' : '把这句话完整、自然地翻译过去，不增不减'}。
+· fx：隔着电话、对讲机说的写 "phone"，心声写 "inner"，其它写 ""。`);
+  if (wish) parts.push(`【这次的特别要求】${wish}`);
+  const keys = [want.shots && SHAPE.shots, want.shots && addCast && SHAPE.cast, want.lines && SHAPE.lines].filter(Boolean);
+  parts.push(`【输出】只输出一个 JSON 对象，不要代码块，不要解释：\n{${keys.join(',')}}`);
+  const user = [before.length ? `【前情，只用来理解人物和场景】\n${before.map(m => `${m.name}：${m.text}`).join('\n\n')}` : '', `【正文】\n${text}`, want.shots ? `（shots 恰好写 ${count} 个。）` : ''].filter(Boolean).join('\n\n');
+  return [{role: 'system', content: parts.join('\n\n')}, {role: 'user', content: user}];
+}
+
+/** 一句中文想法 → 一个完整画面（「出图」页用）。 */
+export function ideaMessages({idea, cast = [], writer = {}, aspect = 'auto'}) {
+  const [system] = planMessages({text: '', count: 1, cast, writer, aspect, addCast: false});
+  return [{role: 'system', content: system.content.replace('读一段已经写好的正文，按要求整理成 JSON。不续写、不改写正文。', '用户用几句话说了想要的画面，把它补全成一个可以直接画的镜头，整理成 JSON。用户说到的都要画出来，没说的按常理补。')}, {role: 'user', content: `【想画的画面】\n${idea}\n\n（shots 恰好写 1 个，anchor 留空。）`}];
+}
+
+/** 模型偶尔会包代码块、多写一句、漏个逗号，尽量读出来。 */
+export function readJson(reply) {
+  let t = String(reply || '').replace(/<(think|thinking|reasoning)\b[\s\S]*?<\/\1\s*>/gi, '').replace(/```(?:json)?/gi, '').trim();
+  const a = t.indexOf('{'); if (a < 0) throw Error('模型没有按格式回答：' + (t.slice(0, 80) || '空的'));
+  t = t.slice(a);
+  const tries = [t.slice(0, t.lastIndexOf('}') + 1)];
+  tries.push(tries[0].replace(/,\s*([}\]])/g, '$1').replace(/}\s*{/g, '},{'));
+  for (const x of tries) try { return JSON.parse(x); } catch { /* 下一种 */ }
+  // 写到一半被截断：去掉最后一个没写完的对象，把括号补上。
+  for (let end = t.lastIndexOf('}'); end > 0; end = t.lastIndexOf('}', end - 1)) {
+    const head = t.slice(0, end + 1), open = []; let quoted = false;
+    for (let i = 0; i < head.length; i++) { const c = head[i]; if (quoted) { if (c === '\\') i++; else if (c === '"') quoted = false; } else if (c === '"') quoted = true; else if (c === '{' || c === '[') open.push(c === '{' ? '}' : ']'); else if (c === '}' || c === ']') open.pop(); }
+    if (quoted) continue;
+    try { return JSON.parse(head + open.reverse().join('')); } catch { /* 再往前 */ }
+  }
+  throw Error('模型的回答不完整，可能是回复长度上限太小');
+}
+const str = (v, max = 2000) => String(Array.isArray(v) ? v.join(', ') : v ?? '').trim().slice(0, max);
+const SEX = v => /女|female|girl/i.test(v) ? 'female' : /男|male|boy/i.test(v) ? 'male' : '';
+export function readPlan(reply) {
+  const j = readJson(reply), AT = ['left', 'right', 'center', 'front', 'back'];
+  const list = v => Array.isArray(v) ? v.filter(x => x && typeof x === 'object') : [];
+  return {
+    shots: list(j.shots).map(x => ({anchor: str(x.anchor, 200), title: str(x.title, 40), aspect: ['portrait', 'landscape', 'square'].includes(x.aspect) ? x.aspect : 'portrait', scene: str(x.scene), tags: str(x.tags),
+      people: list(x.people).slice(0, 6).map(p => ({name: str(p.name, 60), at: AT.includes(p.at) ? p.at : '', act: str(p.act), tags: str(p.tags)}))})).filter(x => x.scene || x.tags),
+    cast: list(j.cast).map(c => ({name: str(c.name, 60), sex: SEX(str(c.sex)), look: str(c.look), tags: str(c.tags)})).filter(c => c.name && (c.look || c.tags)),
+    lines: list(j.lines).map(l => ({say: str(l.say, 2000).replace(/^[“"「『]+|[”"」』]+$/g, ''), who: str(l.who, 60), sex: SEX(str(l.sex)), mood: str(l.mood, 40), text: str(l.speak || l.say, 3000).replace(/^[“"「『]+|[”"」』]+$/g, ''), fx: ['phone', 'inner'].includes(l.fx) ? l.fx : ''})).filter(l => l.say && l.text),
+  };
+}
+
+/** 三种来源：酒馆现在用的模型、酒馆的某个连接配置、自己填的接口。 */
+export async function ask(settings, messages, {signal, maxTokens} = {}) {
+  const w = settings.writer, c = ctx(), room = maxTokens || w.maxTokens || 6000;
+  if (w.source === 'api') {
+    if (!w.url || !w.model) throw Error('提示词模型还没填好：到「接口 → 提示词」填地址、密钥并选一个模型');
+    return customRequest({text: {url: w.url, model: w.model, proxy: !!w.proxy, temperature: w.temperature, maxTokens: room}, key: keyOf(settings, 'writer'), prompt: messages, responseLength: room, fetch: tavernFetch, signal});
+  }
+  if (w.source === 'profile') {
+    const svc = c?.ConnectionManagerRequestService; if (!svc?.sendRequest) throw Error('这个酒馆版本不支持连接配置，请改用「自己填接口」');
+    if (!w.profile) throw Error('到「接口 → 提示词」选一个酒馆连接配置');
+    const r = await svc.sendRequest(w.profile, messages, room, {stream: false, signal, extractData: true, includePreset: false, includeInstruct: false}, {temperature: w.temperature});
+    const text = typeof r === 'string' ? r : r?.content ?? r?.choices?.[0]?.message?.content; if (!text) throw Error('连接配置没有返回内容'); return text;
+  }
+  if (!c?.generateRaw) throw Error('这个酒馆版本不支持后台生成，请改用「自己填接口」');
+  const text = await c.generateRaw({prompt: messages[1].content, systemPrompt: messages[0].content, responseLength: room, trimNames: false});
+  if (!String(text || '').trim()) throw Error('酒馆的模型没有返回内容');
+  return text;
+}
+export const writerModels = settings => listModels({text: {url: settings.writer.url, proxy: !!settings.writer.proxy}, key: keyOf(settings, 'writer'), fetch: tavernFetch});

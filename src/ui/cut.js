@@ -1,0 +1,122 @@
+// 楼层里的东西：画面卡、台词后面的小波形、「全部播放」、楼层按钮。
+import {app, emit, on, picLabel, paint, removePicture} from '../app.js';
+import {ENGINES, ENGINE_NAMES, stylesFor} from '../settings.js';
+import {blockOf, insertAfter, locate, readText} from '../anchor.js';
+import {changeShot, clearMessage, dataOf, jobs, lineId, linesOf, paintShot, plan, planning, removeShot, sayAll, sayLine, stopPlan, stopShot} from '../story.js';
+import {ask, readPlan} from '../writer.js';
+import {player, speech, voiceFor} from '../voice.js';
+import {settingsHere} from '../app.js';
+import {ctx, say} from '../tavern.js';
+import {btn, download, field, h, icon, pick, seg, stepper, text} from './kit.js';
+import {CUT} from './theme.js';
+import {dress, lightbox, pegs, popup, slip, sure, tint} from './shell.js';
+
+const WIDE = {small: '280px', medium: '420px', large: '720px'}, RATIO = {portrait: '2/3', landscape: '3/2', square: '1/1'};
+const scrib = () => { const s = icon('pencil', 34); s.setAttribute('class', 'scrib'); s.firstChild.setAttribute('d', 'M3 17c3-9 6-12 7-9s-4 9-1 8 4-7 6-6-1 5 1 5 3-2 5-3'); return s; };
+const DOING = {wait: '排队中', draw: '正在画', save: '存进酒馆'};
+
+function card(m, shot, n) {
+  const host = dress(h('hwy-cut', {'data-id': shot.id})), root = host.attachShadow({mode: 'open'}), pics = shot.pics || [], i = Math.min(shot.sel ?? 0, pics.length - 1), pic = pics[i], job = jobs.get(shot.id), busy = job && job.state !== 'error', engine = busy ? job.engine : pic?.engine || app.s.engine;
+  for (const e of ['click', 'mousedown', 'pointerdown', 'keydown', 'contextmenu', 'dblclick']) host.addEventListener(e, x => x.stopPropagation());
+  const time = h('span', {}, ''), tick = () => { if (!host.isConnected && host.dataset.seen) return clearInterval(t); host.dataset.seen = 1; time.textContent = job.state === 'draw' ? ` ${Math.round((Date.now() - job.since) / 1000)} 秒` : ''; }, t = busy ? setInterval(tick, 1000) : 0;
+  const status = busy ? h('div', {class: 'hold'}, scrib(), h('div', {}, DOING[job.state], time)) : job?.error ? h('div', {class: 'hold'}, h('div', {class: 'err'}, job.error), btn('再试一次', {icon: 'redo', small: true, onclick: () => paintShot(m, shot.id).catch(() => {})})) : null;
+  const view = pic ? h('div', {class: 'view'}, h('img', {src: pic.path, alt: shot.title, loading: 'lazy', width: pic.w || null, height: pic.h || null, onclick: () => lightbox(pics, i, {onremove: p => changeShot(m, shot.id, {pics: shot.pics.filter(x => x !== p), sel: 0})})}), status && h('div', {class: 'redo'}, status))
+    : h('div', {class: 'view blank', style: `--r:${RATIO[shot.aspect] || '2/3'}`}, h('div', {class: 'safe'}), status || h('div', {class: 'hold'}, h('div', {class: 'scene'}, shot.anchor || shot.scene), btn('画这张', {icon: 'pencil', kind: 'main', onclick: () => paintShot(m, shot.id).catch(() => {})})));
+  const op = (name, title, run, off) => h('button', {type: 'button', title, 'aria-label': title, disabled: off, onclick: run}, icon(name, 17));
+  root.append(h('style', {}, CUT), h('div', {class: 'cut', style: `--w:${WIDE[app.s.story.size] || WIDE.medium};${tint(engine)}`},
+    h('div', {class: 'top'}, pegs(), h('span', {class: 'no title'}, 'C-' + String(n).padStart(2, '0')), h('b', {}, shot.title || '画面'), h('small', {}, pic && !busy ? picLabel(pic) : ENGINE_NAMES[engine])),
+    view,
+    h('div', {class: 'ops'}, pics.length > 1 && [op('left', '上一版', () => changeShot(m, shot.id, {sel: (i - 1 + pics.length) % pics.length})), h('span', {class: 'n'}, `${i + 1}/${pics.length}`), op('right', '下一版', () => changeShot(m, shot.id, {sel: (i + 1) % pics.length}))], h('i'),
+      busy ? op('stop', '停下', () => stopShot(m, shot.id)) : pic && op('redo', '重画一张', () => paintShot(m, shot.id, {engine: pic.engine, style: pic.style}).catch(() => {})),
+      op('swap', '换引擎或画风', e => popup(e.currentTarget, close => swapForm({engine, style: pic?.style, go: o => { close(); paintShot(m, shot.id, o).catch(() => {}); }})), busy),
+      op('pencil', '改画面', () => editShot(m, shot)), pic && op('down', '下载', () => download(pic.path, pic.path.split('/').at(-1))), op('trash', '拿掉这个画面', async () => { if (!pics.length || await sure('拿掉这个画面', '它会从这一楼消失，图片仍留在画廊里。', '拿掉')) removeShot(m, shot.id); }))));
+  return host;
+}
+/** 选引擎和画风的小表单（楼层卡片和配图菜单共用）。 */
+export function swapForm({engine, style, go, label = '画'}) {
+  const o = {engine, style: style || app.s.style[engine]}, box = h('div', {class: 'body'});
+  const draw = () => { const list = stylesFor(app.s, o.engine); if (!list.some(x => x.id === o.style)) o.style = app.s.style[o.engine]; if (!list.some(x => x.id === o.style)) o.style = list[0].id;
+    box.replaceChildren(field('引擎', h('select', {class: 'in', onchange: e => { o.engine = e.target.value; o.style = ''; draw(); }}, ENGINES.map(x => h('option', {value: x, selected: x === o.engine}, ENGINE_NAMES[x])))), field('画风', h('select', {class: 'in', onchange: e => { o.style = e.target.value; }}, list.map(x => h('option', {value: x.id, selected: x.id === o.style}, x.name)))), go && btn(label, {icon: 'pencil', kind: 'main', onclick: () => go({...o})})); };
+  draw(); box.value = o; return box;
+}
+/** 改画面：标题、英文描述、tag、每个人，也可以用中文说要怎么改。 */
+export function editShot(m, shot) {
+  const o = structuredClone({title: shot.title, aspect: shot.aspect, scene: shot.scene, tags: shot.tags, people: shot.people}), ask1 = {say: ''}; const quiet = {what: 'draft'};
+  const s = slip('改画面', api => { const body = h('div'); const draw = () => body.replaceChildren(...[
+    field('用中文说怎么改', h('div', {class: 'line'}, text(ask1, 'say', {placeholder: '比如：改成黄昏，她转过头来', ...quiet}), btn('改', {icon: 'wand', onclick: async () => {
+      if (!ask1.say.trim()) throw Error('先写要改什么');
+      const reply = await ask(app.s, [{role: 'system', content: '你是分镜师。按用户的要求修改这个画面，没提到的保持原样；scene 和 act 用英文句子，tags 用小写 danbooru tag，两边内容要一致。只输出改好的完整 JSON：{"shots":[{"title":"","aspect":"","scene":"","tags":"","people":[{"name":"","at":"","act":"","tags":""}]}]}'}, {role: 'user', content: JSON.stringify({shots: [o]}) + '\n\n要改的：' + ask1.say}]);
+      const got = readPlan(reply).shots[0]; if (!got) throw Error('模型没有给出改好的画面'); Object.assign(o, {title: got.title || o.title, aspect: got.aspect, scene: got.scene, tags: got.tags, people: got.people}); ask1.say = ''; draw(); say('改好了，看一眼再画', 'success'); }}))),
+    h('div', {class: 'grid2'}, field('标题', text(o, 'title', quiet)), field('画幅', seg([['portrait', '竖'], ['landscape', '横'], ['square', '方']], o.aspect, v => { o.aspect = v; }))),
+    field('画面（英文句子，GPT 和 Banana 用）', text(o, 'scene', {area: 4, ...quiet})), field('画面 tag（NovelAI、ComfyUI 用）', text(o, 'tags', {area: 3, mono: true, ...quiet})),
+    ...o.people.map((p, i) => h('div', {class: 'block'}, h('div', {class: 'bar'}, h('h3', {}, p.name || `人物 ${i + 1}`), h('span', {class: 'gap'}), btn('移除', {small: true, icon: 'trash', onclick: () => { o.people.splice(i, 1); draw(); }})), h('div', {class: 'grid2'}, field('名字', text(p, 'name', quiet)), field('位置', pick(p, 'at', [['', '不限'], ['left', '左'], ['right', '右'], ['center', '中间'], ['front', '前景'], ['back', '背景']], quiet))), field('衣着、动作、表情（英文）', text(p, 'act', {area: 2, ...quiet})), field('tag', text(p, 'tags', {area: 2, mono: true, ...quiet})))),
+    btn('加一个人', {icon: 'plus', small: true, onclick: () => { o.people.push({name: '', at: '', act: '', tags: ''}); draw(); }})]); draw(); return body; },
+  api => [btn('只保存', {onclick: () => { changeShot(m, shot.id, o); api.close(); }}), h('span', {class: 'gap'}), btn('保存并重画', {icon: 'pencil', kind: 'main', onclick: () => { changeShot(m, shot.id, o); api.close(); paintShot(m, shot.id).catch(() => {}); }})]);
+  return s;
+}
+
+// ---------- 波形按钮 ----------
+function wave(m, i, line) {
+  const b = h('button', {type: 'button', class: 'hwy-say', 'data-i': i, 'data-id': lineId(m, i), 'data-state': 'idle', title: `${line.who}${line.mood ? ' · ' + line.mood : ''}${line.text !== line.say ? '\n' + line.text : ''}`, 'aria-label': `播放：${line.say.slice(0, 40)}`}, h('i'), h('i'), h('i'), h('i'), h('i'));
+  if (!voiceFor(settingsHere(), line)) b.dataset.mute = '';
+  const menu = at => popup(at, [{icon: 'redo', label: '重新生成这句', run: () => sayLine(m, i, {fresh: true})}, {icon: 'person', label: `换「${line.who}」的音色`, run: () => emit('need-voice', {who: line.who, sex: line.sex})}, {icon: 'down', label: '下载这句', run: async () => { const blob = await speech(settingsHere(), line); download(blob, `${line.who}-${line.say.slice(0, 12)}.${/wav/.test(blob.type) ? 'wav' : /ogg|opus/.test(blob.type) ? 'ogg' : 'mp3'}`); }}]);
+  let held = 0, long = false; const drop = () => clearTimeout(held);
+  b.addEventListener('pointerdown', e => { e.stopPropagation(); long = false; held = setTimeout(() => { long = true; menu(b); }, 550); }); ['pointerup', 'pointerleave', 'pointercancel'].forEach(x => b.addEventListener(x, drop));
+  b.addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); drop(); if (!long) { long = true; menu(b); } });
+  b.addEventListener('click', e => { e.stopPropagation(); e.preventDefault(); if (long) { long = false; return; } sayLine(m, i); }); return b;
+}
+let beat = 0;
+function showPlaying(now) {
+  for (const b of document.querySelectorAll('.hwy-say')) { const mine = now?.id === b.dataset.id; b.dataset.state = mine ? now.state : 'idle'; if (!mine || now.state !== 'playing') for (const i of b.children) i.style.removeProperty('--s'); }
+  for (const a of document.querySelectorAll('.hwy-all')) { const live = !!player.queue && now?.id?.startsWith(a.dataset.mes + ':'); a.toggleAttribute('data-on', live); a.firstChild.replaceWith(icon(live ? 'stop' : 'play', 13)); a.lastChild.textContent = live ? '停下' : a.dataset.label; }
+  cancelAnimationFrame(beat); if (now?.state !== 'playing') return;
+  const move = () => { const b = document.querySelector(`.hwy-say[data-id="${now.id}"]`), v = player.bars(); if (player.now !== now) return; if (b) [...b.children].forEach((x, i) => x.style.setProperty('--s', String(.18 + v[i] * .82))); beat = requestAnimationFrame(move); }; move();
+}
+
+// ---------- 放进楼层 ----------
+const stampOf = (m, lines) => { const d = dataOf(m); return JSON.stringify([m.mes?.length, app.s.on, app.s.story.size, app.s.look.theme, app.s.voice.on, (d?.shots || []).map(s => [s.id, s.title, s.sel, s.aspect, s.pics?.map(p => p.path), jobs.get(s.id)?.state, jobs.get(s.id)?.error]), lines.map(l => [l.say, l.who, l.text, !!voiceFor(settingsHere(), l)]), d?.swipe]); };
+export function render(id) {
+  const mes = document.querySelector(`#chat .mes[mesid="${id}"]`), root = mes?.querySelector('.mes_text'), m = ctx().chat[id]; if (!root || !m || root.querySelector('textarea')) return;
+  const b = mes.querySelector('.hwy-plan'); if (b) b.toggleAttribute('data-busy', planning.has(m) || (dataOf(m)?.shots || []).some(s => jobs.get(s.id)?.state && jobs.get(s.id).state !== 'error'));
+  const lines = linesOf(m), shots = app.s.on ? dataOf(m)?.shots || [] : [], sign = stampOf(m, lines), there = root.querySelectorAll('hwy-cut').length === shots.length && (!lines.length || root.querySelector('hwy-strip'));
+  if (root.__hwy === sign && there) return;
+  root.querySelectorAll('hwy-cut,hwy-strip,.hwy-say').forEach(x => x.remove()); root.normalize(); root.__hwy = sign; if (!shots.length && !lines.length) return;
+  const read = readText(root), jobsHere = []; let from = 0;
+  lines.forEach((l, i) => { const at = locate(read, l.say, from); if (!at) return; from = at[1]; jobsHere.push({end: at[1], put: () => insertAfter(read, at[1], wave(m, i, l))}); });
+  const tail = [];
+  // 编号按正文里的先后，不按写分镜的先后。
+  const spots = new Map(shots.map(s => [s, locate(read, s.anchor)])), order = [...shots].sort((a, b) => (spots.get(a)?.[1] ?? 1e9) - (spots.get(b)?.[1] ?? 1e9));
+  order.forEach((s, i) => { const at = spots.get(s), el = card(m, s, i + 1), block = at && blockOf(root, read.map[at[1] - 1][0]); if (!at) return tail.push(el); if (block) jobsHere.push({end: at[1] + .5 + i / 100, put: () => { let after = block; after.after(el); }}); else jobsHere.push({end: at[1] + .5 + i / 100, put: () => { let node = read.map[at[1] - 1][0]; while (node.parentElement !== root) node = node.parentElement; while (node.nextSibling && node.nextSibling.nodeName !== 'BR' && !/^HWY-CUT$/.test(node.nextSibling.nodeName)) node = node.nextSibling; node.after(el); }}); });
+  jobsHere.sort((a, b) => b.end - a.end).forEach(j => j.put()); root.append(...tail);
+  if (lines.length) { const label = `全部播放 · ${lines.length} 句`, all = h('button', {type: 'button', class: 'hwy-all', 'data-mes': id, 'data-label': label, onclick: e => { e.stopPropagation(); sayAll(m); }}, icon('play', 13), h('span', {}, label)); root.prepend(h('hwy-strip', {}, all)); }
+  if (player.now) showPlaying(player.now);
+}
+export function renderAll() { for (const el of document.querySelectorAll('#chat .mes')) render(Number(el.getAttribute('mesid'))); }
+
+/** 每一楼右上角的按钮：点开选几张、什么画风，或者只配音。 */
+export function messageButton() {
+  const make = () => h('div', {class: 'mes_button hwy-plan fa-solid fa-clapperboard interactable', title: '画外音：配图、配音', tabindex: 0});
+  const tpl = document.querySelector('#message_template .mes_buttons'); if (tpl && !tpl.querySelector('.hwy-plan')) tpl.prepend(make());
+  for (const el of document.querySelectorAll('#chat .mes_buttons')) if (!el.querySelector('.hwy-plan')) el.prepend(make());
+}
+export function messageMenu(at, id) {
+  const m = ctx().chat[id]; if (!m) return; const o = {count: app.s.story.count, wish: ''};
+  popup(at, close => {
+    if (planning.has(m)) return h('div', {class: 'body'}, h('p', {class: 'note'}, '提示词模型正在读这一楼…'), btn('停下', {icon: 'stop', onclick: () => { stopPlan(m); close(); }}));
+    const form = swapForm({engine: app.s.engine}), run = what => { close(); return plan(id, {...what, count: o.count, wish: o.wish, engine: form.value.engine, style: form.value.style}).catch(e => say(e.message || String(e), 'error')); };
+    return h('div', {class: 'body'}, h('div', {class: 'bar'}, h('h2', {}, '给这段配图'), h('span', {class: 'gap'}), stepper(o, 'count', 1, 8, ' 张')), form, field('特别要求（可不填）', text(o, 'wish', {placeholder: '比如：画她拔剑那一下', what: 'draft'})),
+      btn('配图', {icon: 'pencil', kind: 'main', onclick: () => { run({shots: true}); }}), ' ', app.s.voice.on && !m.is_user && btn('找出台词', {icon: 'wave', title: '让提示词模型认出谁在说、什么语气', onclick: () => { run({shots: false, lines: true}); }}), ' ', dataOf(m) && btn('清空', {icon: 'trash', onclick: async () => { close(); if (await sure('清空这一楼', '这一楼的画面和台词记录会拿掉，图片仍留在画廊里。', '清空')) clearMessage(m); }}));
+  });
+}
+
+/** 划词配图：选中正文里的一句，旁边出现「画这句」。 */
+export function pickup(shellRoot) {
+  let chip = null; const off = () => { chip?.remove(); chip = null; };
+  const look = () => { const sel = getSelection(), words = sel?.toString().trim(); off(); if (!app.s.on || !app.s.story.pick || !words || words.length < 4 || words.length > 300 || !sel.rangeCount) return;
+    const node = sel.anchorNode?.nodeType === 1 ? sel.anchorNode : sel.anchorNode?.parentElement, mes = node?.closest?.('#chat .mes'); if (!node?.closest?.('.mes_text') || node.closest('textarea')) return; const r = sel.getRangeAt(0).getBoundingClientRect(); if (!r.width || r.bottom < 0 || r.top > innerHeight) return;
+    chip = h('div', {class: 'pickup'}, h('button', {type: 'button', onpointerdown: e => e.preventDefault(), onclick: () => { const id = Number(mes.getAttribute('mesid')); off(); getSelection().removeAllRanges(); plan(id, {anchor: words.slice(0, 200), count: 1}).catch(e => say(e.message, 'error')); }}, icon('pencil', 15), '画这句')); shellRoot.append(chip); chip.style.left = Math.max(8, Math.min(innerWidth - 110, r.right - 50)) + 'px'; chip.style.top = Math.min(innerHeight - 50, r.bottom + (matchMedia('(pointer:coarse)').matches ? 34 : 8)) + 'px'; };
+  let t = 0; document.addEventListener('selectionchange', () => { clearTimeout(t); t = setTimeout(look, 260); });
+}
+on('message', render);
+player.on(showPlaying);
+export {paint, removePicture};

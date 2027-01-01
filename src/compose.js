@@ -1,0 +1,79 @@
+// 把「一个画面」拼成各家引擎要的提示词。画面里场景和人物分开存，换引擎重画时不用再请一次文字模型。
+//
+// shot：{title, aspect, scene, tags, people: [{name, act, tags, at}]}
+// cast：角色固定外貌 [{name, aliases, look, tags, negative, ref}]，出场时由插件带进去，不靠模型记。
+
+const clean = s => String(s ?? '').replace(/\s+/g, ' ').trim();
+const sentence = s => { const t = clean(s).replace(/[,，;；]+$/, ''); return t && !/[.!?。！？]$/.test(t) ? t + '.' : t; };
+const joinTags = (...parts) => parts.map(p => clean(p).replace(/^[,，\s]+|[,，\s]+$/g, '')).filter(Boolean).join(', ');
+const same = (a, b) => clean(a).toLowerCase() === clean(b).toLowerCase();
+
+export function castOf(cast = [], name) {
+  return cast.find(c => same(c.name, name)) || cast.find(c => (c.aliases || []).some(a => same(a, name))) || null;
+}
+
+const WHERE = {left: 'on the left', right: 'on the right', center: 'in the centre', front: 'in the foreground', back: 'in the background'};
+
+/** 读句子的模型（GPT、Banana、聊天式出图）。画风放最前：放在后面会被画面描述里的词带跑。 */
+export function composeProse({shot, style = {}, cast = [], refs = [], extra = ''}) {
+  const out = [];
+  if (clean(style.look)) {
+    out.push(`ART STYLE (this decides how everything is rendered): ${sentence(style.look)}`);
+    if (clean(style.avoid)) out.push(`The result must not look like: ${sentence(style.avoid)}`);
+  }
+  const people = (shot.people || []).filter(p => clean(p.name) || clean(p.act));
+  out.push(`SCENE: ${sentence(shot.scene || shot.tags || shot.title)}`);
+  if (people.length) {
+    out.push(`PEOPLE (exactly ${people.length} ${people.length === 1 ? 'person' : 'people'} unless the scene names a crowd):`);
+    people.forEach((p, i) => {
+      const c = castOf(cast, p.name), ref = refs.findIndex(r => c && r.name === c.name);
+      const look = clean(c?.look || c?.tags || ''), bits = [];
+      if (look) bits.push(`appearance: ${look}`);
+      if (clean(p.act)) bits.push(`in this picture: ${clean(p.act)}`);
+      if (WHERE[p.at]) bits.push(`placed ${WHERE[p.at]}`);
+      if (ref >= 0) bits.push(`image ${ref + 1} shows this person: keep the same face, hair and eye colour, but redraw them in the art style above, not in the style of that image`);
+      out.push(`- Person ${i + 1}${clean(c?.name || p.name) ? ` (${clean(c?.name || p.name)})` : ''}: ${bits.join('; ')}.`);
+    });
+  }
+  const rules = ['One single finished picture that fills the whole frame', 'no captions, lettering, signatures, watermarks, borders or interface elements'];
+  if (style.id === 'chibi2d' || style.id === 'manga' || style.id === 'comic') rules[0] = 'One single picture, not a page of several panels';
+  out.push(`RULES: ${rules.join('; ')}.`);
+  if (clean(extra)) out.push(sentence(extra));
+  return out.join('\n');
+}
+
+const COLOR = /\b(?:(?:light|dark|pale|deep|bright|navy|sky|blood|rose|jet|snow|ivory)[ -])?(?:red|crimson|scarlet|vermilion|orange|yellow|gold(?:en)?|amber|green|emerald|teal|cyan|aqua|blue|navy|indigo|purple|violet|lavender|pink|magenta|brown|beige|cream|tan|khaki|maroon|burgundy|turquoise|colou?rful|multicolou?red)(?:[ -]colou?red)?\b(?!-)/gi;
+/** 单色画风：去掉颜色词，「red umbrella」留「umbrella」，只剩颜色的整个 tag 丢掉。黑、白、灰、银留着，它们决定深浅。 */
+export const dropColors = tags => String(tags || '').split(',').map(t => { const left = t.replace(COLOR, '').replace(/\s+/g, ' ').trim(); return left === t.trim() ? left : /[a-z]{3}/i.test(left.replace(/\b(theme|background|hour|and|with|of)\b/gi, '')) ? left : ''; }).filter(Boolean).join(', ');
+
+const AT = {left: {x: .3, y: .5}, right: {x: .7, y: .5}, center: {x: .5, y: .5}, front: {x: .5, y: .7}, back: {x: .5, y: .3}};
+
+/** NovelAI：画风在最前，人物各占一格（V4 以后），V3 由请求那层并回主提示词。 */
+export function composeNai({shot, style = {}, cast = [], artist = '', extra = '', negative = ''}) {
+  const people = (shot.people || []).filter(p => clean(p.tags) || clean(p.act) || clean(p.name));
+  const plain = style.mono ? dropColors : clean;
+  const prompt = joinTags(artist, style.front, plain(shot.tags || shot.scene), style.back, extra);
+  const characters = people.map(p => {
+    const c = castOf(cast, p.name);
+    return {prompt: joinTags(plain(c?.tags || ''), plain(p.tags || (c?.tags ? '' : p.act))), negative: clean(c?.negative || ''), ...(people.length > 1 && AT[p.at] ? {center: AT[p.at]} : {})};
+  }).filter(c => c.prompt);
+  return {prompt, negative: joinTags(style.negative, negative), characters};
+}
+
+/** 1.2::tag:: 是 NovelAI 的权重写法，SD 系认的是 (tag:1.2)。负权重 SD 没有，去掉。 */
+export function naiWeightsToSd(text) {
+  return String(text || '').replace(/(-?\d+(?:\.\d+)?)::([\s\S]*?)::/g, (m, w, body) => Number(w) <= 0 ? '' : `(${body.trim().replace(/,\s*$/, '')}:${w})`)
+    .replace(/\{+([^{}]*)\}+/g, '$1').replace(/,\s*(?:,\s*)+/g, ', ').trim();
+}
+
+/** ComfyUI / SD WebUI：人物直接接在画面后面。 */
+export function composeSd({shot, style = {}, cast = [], extra = '', negative = ''}) {
+  const people = (shot.people || []).map(p => { const c = castOf(cast, p.name); return {words: joinTags(c?.tags || '', p.tags || ''), negative: clean(c?.negative || '')}; }).filter(p => p.words);
+  return {
+    prompt: naiWeightsToSd(joinTags(style.front, shot.tags || shot.scene, ...people.map(p => p.words), style.back, extra)),
+    negative: naiWeightsToSd(joinTags(style.negative, ...people.map(p => p.negative), negative)),
+  };
+}
+
+export const ASPECTS = {portrait: '竖图', landscape: '横图', square: '方图'};
+export const aspectOf = (shot, wanted = 'auto') => ASPECTS[wanted] ? wanted : ASPECTS[shot?.aspect] ? shot.aspect : 'portrait';

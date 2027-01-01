@@ -1,0 +1,14 @@
+/* 画外音：只放必须在页面上的样式，其它都在各自的 Shadow DOM 里，不会动到酒馆主题。 */
+@font-face{font-family:"HWY Title";src:url("assets/title.woff2") format("woff2");font-display:swap}
+.hwy-say{--c:#3f74e6;display:inline-flex;align-items:center;justify-content:center;gap:2px;vertical-align:-.28em;width:30px;height:22px;margin:0 3px;padding:0;border:0;border-radius:3px;background:transparent!important;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent;-webkit-touch-callout:none;user-select:none;-webkit-user-select:none;text-indent:0}
+.hwy-say:hover{background:#4f83f026!important}.hwy-say:focus-visible{outline:2px solid #4f83f0;outline-offset:1px}
+.hwy-say i{width:2.5px;height:16px;border-radius:2px;background:var(--c)!important;transform:scaleY(var(--s,.4))}
+.hwy-say i:nth-child(1){--s:.3}.hwy-say i:nth-child(2){--s:.62}.hwy-say i:nth-child(3){--s:1}.hwy-say i:nth-child(4){--s:.55}.hwy-say i:nth-child(5){--s:.35}
+.hwy-say[data-state=loading] i{animation:hwy-wait .9s ease-in-out infinite alternate}.hwy-say[data-state=loading] i:nth-child(2){animation-delay:.12s}.hwy-say[data-state=loading] i:nth-child(3){animation-delay:.24s}.hwy-say[data-state=loading] i:nth-child(4){animation-delay:.36s}.hwy-say[data-state=loading] i:nth-child(5){animation-delay:.48s}
+.hwy-say[data-state=playing]{--c:#e0553c}.hwy-say[data-mute]{opacity:.45}
+@keyframes hwy-wait{from{transform:scaleY(.2)}to{transform:scaleY(.8)}}
+hwy-strip{display:flex;margin:0 0 8px;text-indent:0}
+.hwy-all{display:inline-flex;align-items:center;gap:7px;min-height:28px;padding:2px 12px 2px 9px;border:1px solid #4f83f066;border-radius:3px;background:#4f83f014;color:inherit;font-size:13px;line-height:1.4;cursor:pointer;text-shadow:none}
+.hwy-all:hover{border-color:#4f83f0}.hwy-all svg{color:#4f83f0}.hwy-all[data-on] svg{color:#e0553c}
+.mes_button.hwy-plan[data-busy]{color:#4f83f0;opacity:1;animation:hwy-blink 1s ease-in-out infinite alternate}@keyframes hwy-blink{to{opacity:.35}}
+@media (prefers-reduced-motion:reduce){.hwy-say i,.mes_button.hwy-plan[data-busy]{animation:none!important}}
