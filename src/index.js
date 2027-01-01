@@ -1,11 +1,11 @@
 // 入口：挂按钮、接酒馆事件。其它都在各自的模块里。
-import {app, load, on} from './app.js';
+import {app, cardKey, load, on, save} from './app.js';
 import {ctx, say} from './tavern.js';
-import {loadVoiceKeys, player} from './voice.js';
-import {afterReply, applyInline, hideHalfMark, jobs, plan, planning, receive, sayAll} from './story.js';
+import {loadVoiceKeys, migrateInlineRefs, player} from './voice.js';
+import {afterReply, applyInline, bumpChat, currentEpoch, hideHalfMark, jobs, plan, planning, purgePictureFromChat, receive, sayAll} from './story.js';
 import {messageButton, messageMenu, pickup, render, renderAll} from './ui/cut.js';
 import {closeBook, openBook} from './ui/panel.js';
-import {ball, ballBusy, shell} from './ui/shell.js';
+import {ball, ballBusy, dress, shell} from './ui/shell.js';
 import {needVoice} from './ui/voices.js';
 
 function entrances() {
@@ -16,24 +16,56 @@ function entrances() {
 }
 function commands() {
   const c = ctx(), P = c.SlashCommandParser, C = c.SlashCommand; if (!P?.addCommandObject || !C?.fromProps) return;
-  const add = (name, help, run) => { try { P.addCommandObject(C.fromProps({name, callback: async () => { await run(); return ''; }, helpString: help})); } catch { /* 名字被占了就算了 */ } };
-  add('画外音', '打开画外音面板', () => openBook()); add('配图', '给最后一楼配图', () => plan(ctx().chat.length - 1)); add('连播', '从头念最后一楼的台词', () => sayAll(ctx().chat.at(-1)));
+  const taken = name => !!(P.commands && Object.prototype.hasOwnProperty.call(P.commands, name));
+  const add = (name, help, run) => {
+    const target = taken(name) ? '画外音-' + name : name;
+    if (taken(target)) return;
+    try { P.addCommandObject(C.fromProps({name: target, callback: async () => { try { await run(); } catch (e) { say(e?.message || String(e), 'error'); } return ''; }, helpString: help})); } catch { /* 名字被占了就算了 */ }
+  };
+  add('画外音', '打开画外音面板', () => openBook());
+  add('配图', '给最后一楼配图', () => { const chat = ctx().chat; if (!chat?.length) throw Error('当前没有可配图的楼层'); return plan(chat.length - 1); });
+  add('连播', '从头念最后一楼的台词', () => sayAll(ctx().chat?.at(-1)));
 }
+const syncBusy = () => ballBusy(planning.size > 0 || [...jobs.values()].some(j => j.state && j.state !== 'error'));
 function start() {
-  load(); loadVoiceKeys(app.s); player.volume = app.s.voice.volume; shell(); entrances(); messageButton(); ball(() => openBook()); pickup(shell()); applyInline(); commands();
+  load(); loadVoiceKeys(app.s); player.setVolume(app.s.voice.volume); shell(); entrances(); messageButton(); ball(() => openBook()); syncBusy(); pickup(shell()); applyInline(); commands();
+  migrateInlineRefs(app.s).then(migrated => { if (migrated) save('voice'); }).catch(() => {});
   const c = ctx(), E = c.eventTypes || c.event_types, hear = (name, fn) => { if (E[name]) c.eventSource.on(E[name], fn); }, soon = id => setTimeout(() => render(Number(id)), 0);
   hear('MESSAGE_RECEIVED', id => { if (receive(Number(id)) && document.querySelector(`#chat .mes[mesid="${Number(id)}"]`)) ctx().updateMessageBlock?.(Number(id), ctx().chat[id]); });
-  hear('CHARACTER_MESSAGE_RENDERED', (id, type) => { soon(id); setTimeout(() => afterReply(Number(id), type), 50); });
-  for (const e of ['USER_MESSAGE_RENDERED', 'MESSAGE_UPDATED', 'MESSAGE_SWIPED', 'MESSAGE_EDITED']) hear(e, soon);
+  hear('CHARACTER_MESSAGE_RENDERED', (id, type) => {
+    const n = Number(id), m = ctx().chat?.[n];
+    const snap = {epoch: currentEpoch(), m, swipe: m?.swipe_id ?? 0, chatKey: String(ctx()?.getCurrentChatId?.() || ctx()?.chatId || cardKey() || '')};
+    soon(n);
+    setTimeout(() => afterReply(n, type, snap), 50);
+  });
+  for (const e of ['USER_MESSAGE_RENDERED', 'MESSAGE_UPDATED', 'MESSAGE_EDITED']) hear(e, soon);
+  hear('MESSAGE_SWIPED', id => { player.stop(); soon(id); });
   const all = () => setTimeout(() => { messageButton(); renderAll(); applyInline(); }, 60);
-  hear('CHAT_CHANGED', () => { player.stop(); all(); }); hear('MORE_MESSAGES_LOADED', all); hear('MESSAGE_DELETED', all); hear('GENERATION_STARTED', () => applyInline());
+  hear('CHAT_CHANGED', () => { bumpChat(); player.stop(); all(); });
+  hear('MORE_MESSAGES_LOADED', all);
+  hear('MESSAGE_DELETED', () => { player.stop(); all(); });
+  hear('GENERATION_STARTED', () => applyInline());
   // 流式输出、别的插件重新渲染楼层时，把图和波形补回去。
   let t = 0; const dirty = new Set();
-  new MutationObserver(list => { if (app.s.voice.on && app.s.voice.source === 'inline') { const last = document.querySelector('#chat .mes.last_mes .mes_text') || [...document.querySelectorAll('#chat .mes .mes_text')].at(-1); if (last) hideHalfMark(last); } for (const r of list) { const mes = (r.target.nodeType === 1 ? r.target : r.target.parentElement)?.closest?.('.mes'); if (mes) dirty.add(mes); for (const n of r.addedNodes) if (n.classList?.contains('mes')) dirty.add(n); } if (dirty.size) { clearTimeout(t); t = setTimeout(() => { const ids = [...dirty].filter(m => m.isConnected).map(m => Number(m.getAttribute('mesid'))); dirty.clear(); messageButton(); ids.forEach(render); }, 180); } }).observe(document.querySelector('#chat'), {childList: true, subtree: true});
+  new MutationObserver(list => { if (app.s.on && app.s.voice.on && app.s.voice.source === 'inline') { const last = document.querySelector('#chat .mes.last_mes .mes_text') || [...document.querySelectorAll('#chat .mes .mes_text')].at(-1); if (last) hideHalfMark(last); } for (const r of list) { const mes = (r.target.nodeType === 1 ? r.target : r.target.parentElement)?.closest?.('.mes'); if (mes) dirty.add(mes); for (const n of r.addedNodes) if (n.classList?.contains('mes')) dirty.add(n); } if (dirty.size) { clearTimeout(t); t = setTimeout(() => { const ids = [...dirty].filter(m => m.isConnected).map(m => Number(m.getAttribute('mesid'))); dirty.clear(); messageButton(); ids.forEach(render); }, 180); } }).observe(document.querySelector('#chat'), {childList: true, subtree: true});
   document.querySelector('#chat').addEventListener('click', e => { const b = e.target.closest('.hwy-plan'); if (b) { e.stopPropagation(); messageMenu(b, Number(b.closest('.mes').getAttribute('mesid'))); } });
   document.addEventListener('hwy-render', e => typeof e.detail === 'number' ? render(e.detail) : renderAll());
-  on('settings', k => { if (['voice', 'cast', 'import', 'key', 'keys'].includes(k)) { if (k !== 'voice' && k !== 'cast') loadVoiceKeys(app.s); applyInline(); renderAll(); } });
-  on('message', () => ballBusy(planning.size > 0 || [...jobs.values()].some(j => j.state !== 'error'))); on('need-voice', needVoice); on('open', ({tab}) => openBook(tab));
+  on('settings', k => {
+    if (['voice', 'cast', 'import', 'key', 'keys', 'on', 'theme'].includes(k)) {
+      if (k !== 'voice' && k !== 'cast') loadVoiceKeys(app.s);
+      if (k === 'import' || k === 'on' || k === 'theme') { const host = document.querySelector('#huawaiyin'); if (host) dress(host); ball(() => openBook()); syncBusy(); }
+      if (k === 'import' || k === 'voice' || k === 'on') { player.setVolume(app.s.voice.volume); if (!app.s.on || !app.s.voice.on) player.stop(); }
+      applyInline(); messageButton(); renderAll();
+    }
+  });
+  on('picture-removed', path => {
+    let castChanged = false;
+    for (const r of app.s.cast || []) if (r.ref === path) { r.ref = null; castChanged = true; }
+    if (castChanged) save('cast');
+    purgePictureFromChat(path);
+    renderAll();
+  });
+  on('message', syncBusy); on('queue', syncBusy); on('need-voice', needVoice); on('open', ({tab}) => openBook(tab));
   renderAll(); globalThis.huawaiyin = {open: openBook, close: closeBook, version: __VERSION__};
 }
 const boot = () => { try { start(); } catch (error) { console.error('[画外音] 没能启动', error); say('画外音没能启动：' + error.message, 'error'); } };

@@ -53,9 +53,10 @@ test('NovelAI 免费额度：大尺寸压回去', () => { const s = normalize({}
 
 test('正文清理：思维链、代码块、标签', () => { const o = {only: '', drop: 'think'}; assert.equal(storyText('<think>想</think>你<b>好</b><!--vo x-->\n```\ncode\n```', o), '你好'); assert.equal(storyText('头<content>里面</content>尾', {only: 'content', drop: ''}), '里面'); });
 test('引号', () => assert.deepEqual(quotesIn('“甲。”他说。「乙」『丙』"丁" “……”'), ['甲。', '乙', '丙', '丁']));
-test('正文里的配音标记：取出来，正文还原', () => {
-  const r = takeMarks('“走。”<!--vo 甲|着急|行こう。-->他跑了。「喂」<!-- vo: 乙|电话·低沉 -->\n\n<!--别的注释-->“没标”<!--vo 丙');
-  assert.equal(r.text, '“走。”他跑了。「喂」\n\n<!--别的注释-->“没标”'); assert.deepEqual(r.lines.map(l => [l.say, l.who, l.mood, l.text, l.fx]), [['走。', '甲', '着急', '行こう。', ''], ['喂', '乙', '低沉', '喂', 'phone']]);
+test('正文里的配音标记：取出来，正文还原；未闭合标记不删后续正文', () => {
+  const r = takeMarks('“走。”<!--vo 甲|着急|行こう。-->他跑了。「喂」<!-- vo: 乙|电话·低沉 -->\n\n<!--别的注释-->“没标”<!--vo 丙\n\n保留尾段');
+  assert.equal(r.text, '“走。”他跑了。「喂」\n\n<!--别的注释-->“没标”<!--vo 丙\n\n保留尾段');
+  assert.deepEqual(r.lines.map(l => [l.say, l.who, l.mood, l.text, l.fx]), [['走。', '甲', '着急', '行こう。', ''], ['喂', '乙', '低沉', '喂', 'phone']]);
 });
 test('数据跟着那条回复走', () => { const d = {swipe: 0, shots: [{anchor: '她把伞偏了偏'}]}; assert.ok(dataOf({swipe_id: 0, mes: '', extra: {huawaiyin: d}})); assert.equal(dataOf({swipe_id: 1, mes: '天亮了', extra: {huawaiyin: d}}), null); assert.ok(dataOf({swipe_id: 1, mes: '*她把伞偏了偏*', extra: {huawaiyin: d}})); });
 

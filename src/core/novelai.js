@@ -404,29 +404,45 @@ const pictureType = bytes => bytes[0] === 0xff && bytes[1] === 0xd8 ? 'image/jpe
 export async function unzipFirstImage(buffer) { return (await unzipImages(buffer, 1))[0]; }
 /** The pictures of a ZIP in its order (去背景 answers with several); at most `limit`. */
 export async function unzipImages(buffer, limit = Infinity) {
+  const MAX_ENTRIES = 64, MAX_BYTES = 64 * 1024 * 1024;
   const bytes = new Uint8Array(buffer), view = new DataView(buffer), found = [];
-  if (bytes[0] === 0x89 && bytes[1] === 0x50) return [new Blob([bytes], {type: 'image/png'})];
+  if (bytes.length > MAX_BYTES) throw Error('NovelAI 返回的数据过大');
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50) return [new Blob([bytes], {type: 'image/png'})];
   let end = -1;
   for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) if (view.getUint32(i, true) === 0x06054b50) { end = i; break; }
   if (end < 0) throw Error('NovelAI 返回的内容无法识别');
-  let at = view.getUint32(end + 16, true);
-  const count = view.getUint16(end + 10, true);
+  let at = view.getUint32(end + 16, true), totalOut = 0;
+  const count = Math.min(view.getUint16(end + 10, true), MAX_ENTRIES);
   for (let n = 0; n < count; n++) {
-    if (view.getUint32(at, true) !== 0x02014b50) break;
-    const method = view.getUint16(at + 10, true), size = view.getUint32(at + 20, true);
+    if (at + 46 > bytes.length || view.getUint32(at, true) !== 0x02014b50) break;
+    const method = view.getUint16(at + 10, true), size = view.getUint32(at + 20, true), uncompressed = view.getUint32(at + 24, true);
     const nameLength = view.getUint16(at + 28, true), extraLength = view.getUint16(at + 30, true), commentLength = view.getUint16(at + 32, true);
     const local = view.getUint32(at + 42, true);
+    if (at + 46 + nameLength > bytes.length) throw Error('NovelAI 压缩包目录已损坏');
     const name = new TextDecoder().decode(bytes.subarray(at + 46, at + 46 + nameLength));
     at += 46 + nameLength + extraLength + commentLength;
     if (!/\.(png|webp|jpe?g)$/i.test(name)) continue;
+    if (local + 30 > bytes.length || view.getUint32(local, true) !== 0x04034b50) throw Error('NovelAI 压缩包头已损坏');
     const start = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
+    if (start + size > bytes.length || uncompressed > MAX_BYTES) throw Error('NovelAI 压缩包数据不完整或过大');
     const data = bytes.subarray(start, start + size);
     const type = /\.webp$/i.test(name) ? 'image/webp' : /\.jpe?g$/i.test(name) ? 'image/jpeg' : 'image/png';
-    if (method === 0) found.push(new Blob([data], {type}));
-    else if (method === 8) {
+    if (method === 0) {
+      totalOut += data.length; if (totalOut > MAX_BYTES) throw Error('NovelAI 解压后的图片过大');
+      found.push(new Blob([data], {type}));
+    } else if (method === 8) {
       if (typeof DecompressionStream !== 'function') throw Error('这个浏览器不能解压 NovelAI 的图片（iPhone 需要 iOS 16.4 或更新）');
       const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-      found.push(new Blob([await new Response(stream).arrayBuffer()], {type}));
+      const reader = stream.getReader(), chunks = []; let outSize = 0;
+      try {
+        for (;;) {
+          const {done, value} = await reader.read(); if (done) break;
+          outSize += value.length; totalOut += value.length;
+          if (outSize > MAX_BYTES || totalOut > MAX_BYTES) throw Error('NovelAI 解压后的图片过大');
+          chunks.push(value);
+        }
+      } catch (e) { await reader.cancel().catch(() => {}); throw e; }
+      found.push(new Blob(chunks, {type}));
     } else throw Error('NovelAI 返回的压缩格式不受支持');
     if (found.length >= limit) return found;
   }
@@ -449,13 +465,14 @@ export function readSubscription(data = {}) {
 }
 
 /** Readable error with the HTTP status kept on it (the queue retries 429). */
-function failure(status, text, relay = false) {
+function failure(status, text, relay = false, secret = '') {
+  const safeText = secret ? String(text || '').split(secret).join('***') : String(text || '');
   if (relay && status === 401) return Object.assign(Error('中转拒绝了密钥（401）：请填写中转要求的密钥'), {status});
   if (relay && status === 404) return Object.assign(Error('中转返回 404：地址不对，或者中转没有转发这个接口（查订阅失败不影响出图）'), {status});
-  const message = status === 401 ? 'NovelAI 密钥无效或已过期，请在引擎卡包里重新填写'
+  const message = status === 401 ? 'NovelAI 密钥无效或已过期，请在接口页重新填写'
     : status === 402 ? 'Anlas 不足，或当前订阅不支持这次生成'
     : status === 429 ? 'NovelAI 账号正忙（可能有人在用同一个账号出图），重试几次后仍然没空，已停下'
-    : status === 400 ? 'NovelAI 拒绝了这次请求：' + (text || '参数无效').slice(0, 160)
+    : status === 400 ? 'NovelAI 拒绝了这次请求：' + (safeText || '参数无效').slice(0, 160)
     : `NovelAI 暂时不可用（${status}）`;
   return Object.assign(Error(relay ? '经中转：' + message : message), {status});
 }
@@ -497,27 +514,27 @@ export class NovelAIClient {
     return through ? proxied(through + path) : base + path;
   }
   async call(path, init, host = NAI_HOST) {
-    const relay = this.relay, base = relay || host, started = this.now();
+    const relay = this.relay, base = relay || host, started = this.now(), key = this.key;
+    const snapHeaders = init.headers ? {...init.headers} : this.headers();
+    const timeout = AbortSignal.timeout((init.method || 'GET') === 'GET' ? 30000 : 120000);
+    const combined = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+    const reqInit = {...init, headers: snapHeaders, signal: combined};
     let response;
-    try { response = await this.fetch(this.at(base, path), init); }
+    try { response = await this.fetch(this.at(base, path), reqInit); }
     catch (error) {
+      if (init.signal?.aborted) throw new DOMException('已停止', 'AbortError');
+      if (timeout.aborted || error?.name === 'TimeoutError') throw Error((relay ? '中转' : 'NovelAI') + ' 响应超时');
       if (error?.name === 'AbortError') throw error;
       if (!relay) throw Error('连不上 NovelAI，请检查网络');
       // Turned down at once (a preflight refused, nobody there) it was never drawn; a GET costs nothing. Either may go again.
-      response = await this.around(base, path, init, (init.method || 'GET') === 'GET' || this.now() - started < 3000);
+      response = await this.around(base, path, reqInit, (init.method || 'GET') === 'GET' || this.now() - started < 3000, snapHeaders);
     }
-    if (!response.ok) throw failure(response.status, await response.text().catch(() => ''), !!relay);
+    if (!response.ok) throw failure(response.status, await response.text().catch(() => ''), !!relay, key);
     return response;
   }
-  /**
-   * A relay this page got no answer from. An empty request, which draws nothing, tells why: the relay is not there, it
-   * lets no web page ask it (CORS), or only this request did not get through (too big, say: then `unread`). When only the
-   * tavern's /proxy/ reaches the relay, it is asked that way from then on, and this request goes again if `again`: a
-   * request that failed only after a while may have been drawn and paid for all the same, its answer unread.
-   */
-  async around(base, path, init, again) {
+  async around(base, path, init, again, snapHeaders = null) {
     if (proxyAddress(base) || this.viaTavern.has(base)) throw Error(TAVERN_GONE);
-    const r = await this.reach(base, init.signal);
+    const r = await this.reach(base, init.signal, snapHeaders);
     init.signal?.throwIfAborted?.();
     if (r.via !== 'proxy') throw Object.assign(Error(relayTrouble(r, init.body)), r.via === 'direct' ? {unread: true, again} : {});
     this.viaTavern.add(base);
@@ -525,9 +542,10 @@ export class NovelAIClient {
     return this.fetch(this.at(base, path), init);
   }
   /** How a relay can be asked from this page (core/proxy-url.js reachService), knocking with an empty request. */
-  async reach(base, signal) {
+  async reach(base, signal, snapHeaders = null) {
+    const hdrs = snapHeaders || this.headers();
     const soon = () => AbortSignal.any([AbortSignal.timeout(8000), ...(signal ? [signal] : [])]);
-    const knock = url => this.fetch(url, {method: 'POST', headers: this.headers(), body: '{}', signal: soon()});
+    const knock = url => this.fetch(url, {method: 'POST', headers: hdrs, body: '{}', signal: soon()});
     let login = false;
     const r = await reachService(base, {page: this.page, direct: (url, how) => how?.mode ? this.fetch(url, {...how, signal: soon()}) : knock(url + '/ai/generate-image'),
       proxy: async url => { if ((login = await tavernLogin(this.fetch, this.page))) throw Error('login'); return knock(proxied(url + '/ai/generate-image')); }});

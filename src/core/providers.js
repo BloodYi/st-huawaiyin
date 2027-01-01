@@ -9,6 +9,8 @@ import { speakable } from './voice-fx.js';
 import { buildCustomRequest, customInit, readCustomAnswer, customVoices, catalogOptions, catalogPage, gradioRoot, referenceFile, serviceSaid, usesId, customSetOf, customParams, CUSTOM_DEFAULT } from './custom-voice.js';
 import { unpacked, audioKind } from './audio-bytes.js';
 const names={fish:'Fish Audio',mini:'MiniMax',eleven:'ElevenLabs',mimo:'小米 MiMo',doubao:'豆包语音',custom:'自己的接口'};
+function safeUuid(){if(globalThis.crypto?.randomUUID)return globalThis.crypto.randomUUID();const b=new Uint8Array(16);if(globalThis.crypto?.getRandomValues)globalThis.crypto.getRandomValues(b);else for(let i=0;i<16;i++)b[i]=Math.floor(Math.random()*256);b[6]=(b[6]&0x0f)|0x40;b[8]=(b[8]&0x3f)|0x80;const h=[...b].map(x=>x.toString(16).padStart(2,'0')).join('');return `${h.slice(0,8)}-${h.slice(8,12)}-${h.slice(12,16)}-${h.slice(16,20)}-${h.slice(20)}`;}
+const upstreamOrigin=target=>{const p=proxyAddress(target);try{return new URL(p?p.slice(7):target,globalThis.location?.href).origin;}catch{return '';}};
 export const miniBase=c=>'https://'+(c.region==='cn'?'api.minimaxi.com':c.region==='uw'?'api-uw.minimax.io':'api.minimax.io');
 const object=value=>Object.prototype.toString.call(value)==='[object Object]';
 function checkedConnection(engine,connection,route,line,references,options){
@@ -57,7 +59,7 @@ export function buildRequest(engine,connection,route,line,references=new Map(),o
  // The 情绪 field becomes the model's own opening tag (Fish, Eleven v3/v4) unless the text already starts with one.
  const request=P.requestPreview(engine,c,route.voice,P.emotionTag(engine,c.model,line.emotion,line.text),c.model);
  if(engine==='fish'&&request.native&&c.params.references.length)throw Error(FISH_NATIVE_REFS);
- if(engine==='fish'&&c.params.references.length){request.body.provider.options['fish-audio'].references=c.params.references.map(r=>{const audio=references.get(r.audio);if(typeof audio!=='string'||!audio)throw Error('请到「接口」里重新选参考音频：'+r.audio);return {audio,text:r.text};});}
+ if(engine==='fish'&&c.params.references.length){request.body.provider.options['fish-audio'].references=c.params.references.map((r,i)=>{const audio=references.get(r.audio);if(typeof audio!=='string'||!audio)throw Error('请到「接口 → Fish Audio」里重新选第 '+(i+1)+' 条参考音频');return {audio,text:r.text};});}
  // MiniMax takes a fixed emotion list: Chinese or English words map onto it; anything else lets the model choose.
  if(engine==='mini'&&!request.body.voice_setting.emotion){const emotion=P.miniEmotion(c.model,line.emotion);if(emotion)request.body.voice_setting.emotion=emotion;else delete request.body.voice_setting.emotion;}
  // MiMo voice clone: the role's 音色 names an uploaded sample, sent as a data URI (mp3 or wav, at most 10 MB once encoded).
@@ -87,7 +89,7 @@ function g711(bytes,alaw){const out=new Uint8Array(bytes.length*2),v=new DataVie
 export function audioBlob(bytes,request){let format=request.format.split('_')[0];if(request.format==='pcmu_raw'||format==='ulaw'||format==='alaw'){bytes=g711(bytes,format==='alaw');format='pcm';}if(format==='pcm'){bytes=wavePCM(bytes,request.sampleRate,request.channels);format='wav';}if(!bytes.length)throw Error('语音接口没有返回音频');return new Blob([bytes],{type:({mp3:'audio/mpeg',wav:'audio/wav',pcmu:'audio/wav',opus:'audio/ogg',flac:'audio/flac'})[format]||'application/octet-stream'});}
 const limit=64*1024*1024;
 export async function limitedBytes(response){const reader=response.body?.getReader();if(!reader){const bytes=new Uint8Array(await response.arrayBuffer());if(bytes.length>limit)throw Error('单段音频过大，请缩短台词');return bytes;}const chunks=[];let size=0;try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>limit)throw Error('单段音频过大，请缩短台词');chunks.push(value);}}catch(e){await reader.cancel().catch(()=>{});throw e;}const out=new Uint8Array(size);let at=0;for(const c of chunks){out.set(c,at);at+=c.length;}return out;}
-async function fetchWithPolicy(fetcher,url,init,signal){const requestSignal=signal?AbortSignal.any([signal,AbortSignal.timeout(120000)]):AbortSignal.timeout(20000);try{return await fetcher(url,{...init,credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',signal:requestSignal});}catch(e){if(signal?.aborted)throw new DOMException('已停止','AbortError');if(e.name==='TimeoutError'||requestSignal.reason?.name==='TimeoutError')throw Error('请求超时，请稍后手动重试');throw Error('无法连接语音服务，请检查网络或浏览器跨域限制');}}
+async function fetchWithPolicy(fetcher,url,init,signal){const requestSignal=signal?AbortSignal.any([signal,AbortSignal.timeout(120000)]):AbortSignal.timeout(20000);const isProxy=!!proxyAddress(url);try{return await fetcher(url,{...init,credentials:isProxy?'same-origin':'omit',redirect:'error',referrerPolicy:'no-referrer',signal:requestSignal});}catch(e){if(signal?.aborted)throw new DOMException('已停止','AbortError');if(e.name==='TimeoutError'||requestSignal.reason?.name==='TimeoutError')throw Error('请求超时，请稍后手动重试');throw Error('无法连接语音服务，请检查网络或浏览器跨域限制');}}
 function checkMini(json){const code=json.base_resp?.status_code;if(code!==undefined&&code!==0)throw Error('MiniMax 返回错误 '+code+'；请检查账户、模型与音色设置');}
 export async function decodeMini(response,request,fetcher,signal){
  const raw=new TextDecoder().decode(await limitedBytes(response));let chunks=[],last;
@@ -204,31 +206,37 @@ export class Providers{
    try{this.onSpend?.('eleven');}catch{}
    return blob;
   }
-  const model=request.body?.model_id,body={...request.body};
+  const model=request.body?.model_id,body={...request.body},secrets=(this.keys.get(request.engine)||'').split('\n').filter(Boolean);
   for(const field of this.refused.get(model)||[])delete body[field];
   let response=await this.post(request,body,signal);
   // Several keys: a key that is refused (401/403), out of credit (402) or rate-limited (429) gives way to the next one.
   const count=MULTI_KEY.has(request.engine)?this.keyPool(request.engine)?.count||0:0;let tried=1,exhausted=false;
   while(!response.ok&&count>1&&KEY_SWITCH.has(response.status)){if(!this.nextKey(request.engine)){exhausted=true;break;}await response.body?.cancel?.().catch(()=>{});tried++;response=await this.post(request,body,signal);}
   // Keys refused earlier while the page is open are not tried again in the same go: say that every key is used up.
-  if(!response.ok&&(tried>1||exhausted)){const error=await httpError(request.engine,response,'',this.keys.get(request.engine).split('\n'),viaRelay(request.engine,request.url));error.message+=tried>=count?'（'+count+' 个密钥都试过了）':'（'+count+' 个密钥这次都被拒过了，下次会全部重新试）';throw error;}
+  if(!response.ok&&(tried>1||exhausted)){const error=await httpError(request.engine,response,'',secrets,viaRelay(request.engine,request.url));error.message+=tried>=count?'（'+count+' 个密钥都试过了）':'（'+count+' 个密钥这次都被拒过了，下次会全部重新试）';throw error;}
   if(!response.ok){
-   const error=await httpError(request.engine,response,'',this.keys.get(request.engine).split('\n'),viaRelay(request.engine,request.url));
+   const error=await httpError(request.engine,response,'',secrets,viaRelay(request.engine,request.url));
    const field=error.refusedField;
    if(request.engine!=='eleven'||response.status!==400||!field||!Object.hasOwn(body,field)||field==='text'||field==='model_id')throw error;
    if(!this.refused.has(model))this.refused.set(model,new Set());
    this.refused.get(model).add(field);
    delete body[field];
    response=await this.post(request,body,signal);
-   if(!response.ok)throw await httpError(request.engine,response,'',this.keys.get(request.engine).split('\n'),viaRelay(request.engine,request.url));
+   if(!response.ok)throw await httpError(request.engine,response,'',secrets,viaRelay(request.engine,request.url));
   }
   // A new audio was paid for: the balance shown on the engine card is out of date.
   try{this.onSpend?.(request.engine);}catch{}
   // A tavern without a proxy (an app tavern) answers /proxy/ with its own page.
   if(request.engine==='doubao'&&proxyAddress(request.url)&&/text\/html/i.test(response.headers.get('Content-Type')||'')){await response.body?.cancel?.().catch(()=>{});throw Error(DOUBAO_PROXY_PAGE);}
-  if(request.engine==='doubao'){try{return audioBlob(doubaoAudio(await limitedBytes(response)),request);}catch(error){for(const key of (this.keys.get('doubao')||'').split('\n').filter(Boolean))error.message=error.message.split(key).join('***');throw error;}}
+  if(request.engine==='doubao'){try{return audioBlob(doubaoAudio(await limitedBytes(response)),request);}catch(error){for(const key of secrets)error.message=error.message.split(key).join('***');throw error;}}
   if(request.engine==='mimo')return decodeMimo(response,request);
-  if(request.engine==='mini')return decodeMini(response,request,this.fetcher,signal);if(response.headers.get('Content-Type')?.includes('json'))throw Error(names[request.engine]+' 未返回音频');const bytes=await limitedBytes(response);return audioBlob(await unpacked(bytes)||bytes,request);}
+  if(request.engine==='mini')return decodeMini(response,request,this.fetcher,signal);
+  const ct=response.headers.get('Content-Type')||'';
+  if(/json|text\/html|text\/plain|application\/xml/i.test(ct))throw Error(names[request.engine]+' 未返回音频');
+  const bytes=await limitedBytes(response),out=await unpacked(bytes)||bytes;
+  const fmt=String(request.format||'').split('_')[0];
+  if(!['pcm','pcmu','ulaw','alaw'].includes(fmt)&&audioKind(out)==='text')throw Error(names[request.engine]+' 返回的内容不是音频');
+  return audioBlob(out,request);}
  /**
   * 自己的接口: the request as the templates say, the key (optional) put in now. A service that does not let web pages
   * ask it (no CORS) is asked again through the tavern's own proxy (this.proxy, set by the backend), and there at once
@@ -245,8 +253,9 @@ export class Providers{
   const uploaded=audio&&request.answer==='gradio'?await this.gradioUpload(request,audio,signal):'';
   // {{id}}: a line that got no answer last time goes again with the same one, so a service that keeps them
   // (Idempotency-Key) answers with what it made instead of making and charging it twice. An answered line gets a new one.
-  const which=JSON.stringify([request.url,request.headers,request.body??null]),id=this.unsettled.get(which)||crypto.randomUUID();
+  const which=JSON.stringify([request.url,request.headers,request.body??null]),id=this.unsettled.get(which)||safeUuid();
   const {url,init}=customInit(request,key,{audio,uploaded,id});
+  const mainOrigin=upstreamOrigin(url);
   // Links and later steps are read with the same headers, less the head of a body they do not have.
   const asked=Object.fromEntries(Object.entries(init.headers).filter(([h])=>h.toLowerCase()!=='content-type'));
   // What came through the tavern's proxy, asked by the plugin or written in the address: a tavern with none answers with its own page.
@@ -262,7 +271,7 @@ export class Providers{
    return proxyAddress(target)?passed(r):r;};
   // 换模型: only when this voice's model is not the one loaded last.
   const loaded=(request.before||[]).join('\n');
-  if(loaded&&this.customLoaded!==loaded){this.customLoaded='';for(const step of request.before){const {url:target,init:get}=customInit({...request,url:step,method:'GET',body:undefined},key,{id});const r=await send(target,get).catch(e=>{throw Error('换模型失败：'+e.message);});
+  if(loaded&&this.customLoaded!==loaded){this.customLoaded='';for(const step of request.before){const stepKey=upstreamOrigin(step)===mainOrigin?key:'';const {url:target,init:get}=customInit({...request,url:step,method:'GET',body:undefined},stepKey,{id});const r=await send(target,get).catch(e=>{throw Error('换模型失败：'+e.message);});
    if(!r.ok){const said=(await r.text().catch(()=>'')).replace(/\s+/g,' ').slice(0,160);throw Error('换模型失败（HTTP '+r.status+'）'+(said?'：'+said:'')+'：检查音色里模型的路径');}await r.body?.cancel?.().catch(()=>{});}this.customLoaded=loaded;}
   let answered=false;
   try{
@@ -319,7 +328,8 @@ export class Providers{
       if(options.page)query.set(options.page,String(page+1));
       const suffix=query.size?(address.includes('?')?'&':'?')+query:'';
       const headers=String(params.headers||'').split('\n').filter(line=>!/\{\{\s*model\s*\}\}/.test(line)).join('\n');
-      const {url,init}=customInit({url:address+suffix,method:'GET',headers},this.customKey(set));
+      const mainOrg=upstreamOrigin(params.url||''),listKey=mainOrg&&upstreamOrigin(address)===mainOrg?this.customKey(set):'';
+      const {url,init}=customInit({url:address+suffix,method:'GET',headers},listKey);
       let response=await fetchWithPolicy(this.fetcher,url,init).catch(()=>null);
       if(!response && this.proxy){
         response=await this.tavern(url,init).catch(()=>null);
@@ -359,7 +369,7 @@ export class Providers{
   const cost=Number(response.headers?.get?.('character-cost'));
   const bytes=await limitedBytes(response);if(!bytes.length)throw Error('ElevenLabs 没有返回声音');
   return {blob:new Blob([bytes],{type:/^wav_/.test(String(format))?'audio/wav':/^opus_/.test(String(format))?'audio/ogg':'audio/mpeg'}),cost:Number.isFinite(cost)&&cost>=0?cost:null};}
- post(request,body,signal){if(request.engine==='doubao'){const key=this.currentKey('doubao'),headers={'Content-Type':'application/json','X-Api-Resource-Id':request.resourceId,'X-Api-Request-Id':crypto.randomUUID(),...(request.appId?{'X-Api-App-Id':request.appId,'X-Api-Access-Key':key}:{'X-Api-Key':key})};if(!key)throw Error('请先填写豆包语音的 API Key');return this.fetch(request.url,{method:'POST',headers,body:JSON.stringify(body)},signal).catch(error=>{if(!/无法连接/.test(error.message)||proxyAddress(request.url))throw error;throw Error(/^https?:\/\/openspeech\.bytedance\.com\//i.test(request.url)?DOUBAO_DIRECT_NOTE:DOUBAO_RELAY_NOTE);});}
+ post(request,body,signal){if(request.engine==='doubao'){const key=this.currentKey('doubao'),headers={'Content-Type':'application/json','X-Api-Resource-Id':request.resourceId,'X-Api-Request-Id':safeUuid(),...(request.appId?{'X-Api-App-Id':request.appId,'X-Api-Access-Key':key}:{'X-Api-Key':key})};if(!key)throw Error('请先填写豆包语音的 API Key');return this.fetch(request.url,{method:'POST',headers,body:JSON.stringify(body)},signal).catch(error=>{if(!/无法连接/.test(error.message)||proxyAddress(request.url))throw error;throw Error(/^https?:\/\/openspeech\.bytedance\.com\//i.test(request.url)?DOUBAO_DIRECT_NOTE:DOUBAO_RELAY_NOTE);});}
  const init={method:'POST',headers:{...this.headers(request.engine),'Content-Type':'application/json',...request.headers},body:JSON.stringify(body)};return request.viaTavern?this.viaTavern(request.url,init,signal):this.fetch(request.url,init,signal);}
  /** Fish's own /v1/tts lets no web page call it: asked through the tavern's proxy, which must be switched on. */
  async viaTavern(url,init,signal){if(!this.proxy)throw Error(FISH_PROXY_NOTE);const r=await this.proxy(url,init,signal).catch(error=>{if(signal?.aborted)throw error;throw Error('连不上酒馆的转发。'+FISH_PROXY_NOTE);});
@@ -412,7 +422,7 @@ export class Providers{
   if(engine==='mimo'){const mode=P.mimoMode(c.model),q=search.trim().toLowerCase();const all=mode==='preset'?P.vocab.MIMO_VOICES.map(([id,name])=>({id,name})):mode==='clone'?c.params.samples.filter(x=>String(x.name).trim()).map(x=>({id:String(x.name).trim(),name:String(x.name).trim()+' · 克隆样本'})):[];
    return {voices:q?all.filter(v=>v.name.toLowerCase().includes(q)):all,more:false,token:'',note:mode==='design'?'音色设计模型没有音色列表：在「直接填音色编号」里写音色描述':mode==='clone'?'克隆样本在「接口 → 小米 MiMo」里加':'MiMo 内置音色'};}
   const headers=this.headers(engine);let url,init={headers};if(engine==='fish'){url=new URL(P.fishBase(c)+'/model');url.searchParams.set('page_size','50');url.searchParams.set('page_number',String(page+1));if(search)url.searchParams.set('title',search);}else if(engine==='mini'){url=miniBase(c)+'/v1/get_voice';init={method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({voice_type:'all'})};}else{url=new URL(P.elevenBase(c)+'/v2/voices');url.searchParams.set('page_size','100');if(search)url.searchParams.set('search',search);if(token)url.searchParams.set('next_page_token',token);}
- const response=await this.fetch(String(url),init);if(!response.ok)throw await httpError(engine,response,'音色读取失败',[this.currentKey(engine)],viaRelay(engine,String(url)));const data=await response.json();if(engine==='mini')checkMini(data);const source=engine==='fish'?data.items:engine==='mini'?[...(data.system_voice||[]),...(data.voice_cloning||[]),...(data.voice_generation||[])]:data.voices;if(!Array.isArray(source))throw Error('音色列表格式不符');return {voices:source.map(v=>({id:v._id||v.voice_id,name:v.title||v.voice_name||v.name||v.voice_id,info:Providers.voiceInfo(engine,v),likes:Number(v.like_count)||0})).filter(v=>typeof v.id==='string'),more:engine==='fish'?source.length===50:!!data.has_more,token:data.next_page_token||'',note:engine==='fish'?'已读取公开音色；此结果不能确认密钥有效':'音色列表已读取'};}
+ const response=await this.fetch(String(url),init);if(!response.ok)throw await httpError(engine,response,'音色读取失败',[this.currentKey(engine)],viaRelay(engine,String(url)));const data=await response.json();if(engine==='mini')checkMini(data);const source=engine==='fish'?data.items:engine==='mini'?[...(data.system_voice||[]),...(data.voice_cloning||[]),...(data.voice_generation||[])]:data.voices;if(!Array.isArray(source))throw Error('音色列表格式不符');const q=engine==='mini'?search.trim().toLowerCase():'';const mapped=source.map(v=>({id:v._id||v.voice_id,name:v.title||v.voice_name||v.name||v.voice_id,info:Providers.voiceInfo(engine,v),likes:Number(v.like_count)||0})).filter(v=>typeof v.id==='string'&&(!q||[v.id,v.name,v.info].join(' ').toLowerCase().includes(q)));return {voices:mapped,more:engine==='fish'?source.length===50:!!data.has_more,token:data.next_page_token||'',note:engine==='fish'?'已读取公开音色；此结果不能确认密钥有效':'音色列表已读取'};}
  /**
   * What is left on the account. ElevenLabs: {kind:'characters', used, limit, left, resetAt, tier, status} from
   * /v1/user/subscription (credits of the current period). Fish: {kind:'credit', credit, free} from /wallet/self/api-credit.

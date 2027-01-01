@@ -37,7 +37,17 @@ export function text(o, k, {placeholder = '', area = 0, type = 'text', change, w
   const p = {class: 'in' + (mono ? ' mono' : ''), placeholder, value: o[k] ?? '', oninput: bind(o, k, t => t.value, change, what), spellcheck: 'false', autocomplete: 'off'};
   return area ? h('textarea', {...p, rows: area}) : h('input', {...p, type, list});
 }
-export const number = (o, k, {min, max, step = 1, change, what} = {}) => h('input', {class: 'in num', type: 'number', inputmode: 'decimal', min, max, step, value: o[k] ?? '', onchange: e => { let v = e.target.value === '' ? '' : Number(e.target.value); if (v !== '') { if (min != null) v = Math.max(min, v); if (max != null) v = Math.min(max, v); } e.target.value = v; o[k] = v; save(what || k); fire(change, v); }});
+export const number = (o, k, {min, max, step = 1, change, what, allowEmpty = false} = {}) => h('input', {class: 'in num', type: 'number', inputmode: 'decimal', min, max, step, value: o[k] ?? '', onchange: e => {
+  let v = e.target.value === '' ? '' : Number(e.target.value);
+  if (v === '' && !allowEmpty) v = o[k] ?? (min ?? 0);
+  if (v !== '') {
+    if (!Number.isFinite(v)) v = o[k] ?? (min ?? 0);
+    if (step === 1) v = Math.round(v);
+    if (min != null) v = Math.max(min, v);
+    if (max != null) v = Math.min(max, v);
+  }
+  e.target.value = v; o[k] = v; save(what || k); fire(change, v);
+}});
 export function pick(o, k, options, {change, what, map = v => v} = {}) {
   const now = String(o[k] ?? ''), rows = options.map(x => Array.isArray(x) ? x : [x, x]);
   if (now && !rows.some(([v]) => String(v) === now)) rows.unshift([now, now]);
@@ -61,5 +71,34 @@ export function secret({has, placeholder = '粘贴密钥', onset}) {
   return h('div', {class: 'line'}, input, clear);
 }
 export const clock = () => new Date().toLocaleTimeString('zh-CN', {hour: '2-digit', minute: '2-digit'});
-export const askFile = accept => new Promise(ok => { const i = h('input', {type: 'file', accept}); i.onchange = () => ok(i.files[0] || null); i.click(); });
-export function download(blob, name) { const a = h('a', {href: blob instanceof Blob ? URL.createObjectURL(blob) : blob, download: name}); document.body.append(a); a.click(); a.remove(); if (blob instanceof Blob) setTimeout(() => URL.revokeObjectURL(a.href), 30000); }
+export const askFile = accept => new Promise(ok => {
+  let settled = false;
+  const finish = file => { if (settled) return; settled = true; removeEventListener('focus', onFocus, true); ok(file || null); };
+  const onFocus = () => setTimeout(() => { if (!settled) finish(i.files?.[0] || null); }, 350);
+  const i = h('input', {type: 'file', accept});
+  i.addEventListener('change', () => finish(i.files?.[0] || null), {once: true});
+  i.addEventListener('cancel', () => finish(null), {once: true});
+  addEventListener('focus', onFocus, true);
+  i.click();
+});
+export async function copyText(text) {
+  const s = String(text ?? '');
+  if (navigator.clipboard?.writeText) {
+    try { await navigator.clipboard.writeText(s); return; } catch { /* fallback below */ }
+  }
+  const ta = h('textarea', {value: s, style: 'position:fixed;left:-9999px;top:0;opacity:0'});
+  document.body.append(ta); ta.focus(); ta.select();
+  let ok = false; try { ok = document.execCommand?.('copy'); } catch { ok = false; }
+  ta.remove();
+  if (!ok) throw Error('浏览器限制了自动复制（常见于非 HTTPS 局域网地址），请手动选中文字复制');
+}
+export function download(blob, name) {
+  const isBlob = blob instanceof Blob;
+  if (!isBlob) {
+    const u = String(blob || '').trim();
+    if (!(u.startsWith('/') && !u.startsWith('//')) && !/^blob:/i.test(u)) throw Error('不支持直接下载这个外部链接');
+  }
+  const a = h('a', {href: isBlob ? URL.createObjectURL(blob) : blob, download: name});
+  document.body.append(a); a.click(); a.remove();
+  if (isBlob) setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+}

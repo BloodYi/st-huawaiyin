@@ -1,7 +1,8 @@
 // 在已经渲染好的楼层里找到一句话的位置。正文会被酒馆切成很多文字节点（<q>、<em>、<br>），所以先拼成一条再找。
-const SKIP = 'script,style,textarea,button,hwy-cut,hwy-strip,.hwy-say,.mes_reasoning,iframe,svg';
+const SKIP = 'script,style,textarea,button,hwy-cut,hwy-strip,.hwy-say,.mes_reasoning,iframe,svg,pre,code';
 const BLOCK = /^(P|DIV|LI|BLOCKQUOTE|H[1-6]|PRE|TABLE|UL|OL|DETAILS|SECTION|ARTICLE|HR)$/;
 const DROP = /[\s\u200b-\u200f\ufeff*_~`"'“”‘’「」『』]/;
+const OPEN_Q = /[“「『"]/, CLOSE_Q = /[”」』"]/;
 
 /** {text: 去掉空白和引号标记的正文, map: 每个字在哪个节点的第几位} */
 export function readText(root) {
@@ -12,12 +13,32 @@ export function readText(root) {
 }
 export const squeeze = s => [...String(s || '').replace(/<[^>]+>/g, '')].filter(c => !DROP.test(c)).join('');
 const PUNCT = /[。！？!?…~～，,、；;：:.—-]+$/;
+function inQuotes(read, start, end) {
+  const first = read.map[start], last = read.map[end - 1];
+  if (!first || !last) return false;
+  if (first[0].parentElement?.closest?.('q')) return true;
+  const before = first[0].data.slice(0, first[1]).trimEnd();
+  const after = last[0].data.slice(last[1] + 1).trimStart();
+  return (before && OPEN_Q.test(before.at(-1))) || (after && CLOSE_Q.test(after[0]));
+}
 /** 找一句话：先整句，再去掉结尾标点，再用开头和结尾的一截。返回 [起, 止)。 */
-export function locate(read, needle, from = 0) {
+export function locate(read, needle, from = 0, {preferQuote = false, wrap = true} = {}) {
   const full = squeeze(needle); if (!full) return null;
   const tries = [full, full.replace(PUNCT, '')];
   if (full.length > 16) tries.push(full.slice(-12), full.slice(0, 12), full.slice(0, 8));
-  for (const t of tries) { if (t.length < 1) continue; let at = read.text.indexOf(t, from); if (at < 0 && from) at = read.text.indexOf(t); if (at >= 0) return [at, at + t.length]; }
+  for (const t of tries) {
+    if (t.length < 1) continue;
+    if (preferQuote) {
+      for (let pos = from; ; ) {
+        const at = read.text.indexOf(t, pos); if (at < 0) break;
+        if (inQuotes(read, at, at + t.length)) return [at, at + t.length];
+        pos = at + 1;
+      }
+    }
+    let at = read.text.indexOf(t, from);
+    if (at < 0 && from && wrap) at = read.text.indexOf(t);
+    if (at >= 0) return [at, at + t.length];
+  }
   return null;
 }
 /** 这个字所在的段落：root 下面、带换行效果的那一层。 */

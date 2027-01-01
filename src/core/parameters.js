@@ -118,7 +118,14 @@ export function roleSpeechSpeed(route, connection, {fishSubscription = false} = 
 /** Fish Audio's address, or the relay (中转) the user set: every Fish request (speech, voices, balance) goes there. */
 export const FISH_API='https://api.fish.audio';
 export const ELEVEN_API='https://api.elevenlabs.io';
-export const elevenBase=c=>typeof c?.relay==='string' && c.relay ? c.relay.replace(/\/+$/,'').replace(/\/v[12]$/i,'') : ELEVEN_API;
+export const elevenBase=c=>{
+ const raw=typeof c?.relay==='string'?c.relay.trim():'';
+ if(!raw)return ELEVEN_API;
+ const proxied=proxyAddress(raw);
+ if(proxied)return proxied.replace(/\/+$/,'').replace(/\/v[12]$/i,'');
+ if(!/^https?:\/\/[^\s/]+/i.test(raw))throw Error('ElevenLabs 中转地址格式不对，要以 http:// 或 https:// 开头');
+ return raw.replace(/\/+$/,'').replace(/\/v[12]$/i,'');
+};
 // Which models Fish's compat endpoint (the one web pages may call) serves. GET /compat/v1/models is read once a page
 // (Providers.fishCatalog); until then, the list as checked on 2026-10-14. A model not there (drama-3 so far) goes to
 // Fish's own /v1/tts, which answers no CORS preflight: through a relay, or through the tavern's proxy (enableCorsProxy).
@@ -143,7 +150,14 @@ export const FISH_TAURI_NOTE='TauriTavern 现在还没有酒馆的转发功能�
 /** What the tavern's proxy answered when it is not there (an app tavern's own page, a script, plain text). */
 export const FISH_PROXY_PAGE='酒馆的转发返回的不是声音，而是酒馆自己的网页或代码：这个酒馆没有能用的转发（TauriTavern 这类手机酒馆 App 没有这个功能）。在 Fish 引擎的「中转」里填一个 Fish 格式的中转，drama-3 就能用；其他 Fish 模型不受影响。';
 export const FISH_NATIVE_REFS='这个模型走 Fish 自己的接口，那里不能这样带参考音频：在「接口 → Fish Audio」里去掉参考音频，音色编号填 Fish 的音色 ID';
-export const fishBase=c=>typeof c?.relay==='string'&&(proxyAddress(c.relay)||/^https?:\/\/[^\s]+$/.test(c.relay))?c.relay:FISH_API;
+export const fishBase=c=>{
+ const raw=typeof c?.relay==='string'?c.relay.trim():'';
+ if(!raw)return FISH_API;
+ const proxied=proxyAddress(raw);
+ if(proxied)return proxied.replace(/\/+$/,'');
+ if(!/^https?:\/\/[^\s/]+/i.test(raw))throw Error('Fish Audio 中转地址格式不对，要以 http:// 或 https:// 开头');
+ return raw.replace(/\/+$/,'');
+};
 /** A relay speaks Fish's own paths ('fish': /compat/v1/audio/speech, /model, /wallet) or OpenAI's ('openai': /v1/audio/speech only). */
 export const fishOpenAI=c=>!!(c?.relay&&c.relayApi==='openai');
 /**

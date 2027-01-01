@@ -9,8 +9,23 @@
 // user's own list (parameters.js, 自己的接口 → 音色). core/custom-detect.js works all this out from the service.
 import {proxyAddress} from './proxy-url.js';
 import {languageCode} from './languages.js';
-import {pick} from './music.js';
 import {audioKind} from './audio-bytes.js';
+
+function pick(value, dotted) {
+  if (!dotted) return value;
+  let at = value;
+  for (const key of String(dotted).replace(/\[(\d+)\]/g, '.$1').split('.').filter(Boolean)) { if (at == null) return undefined; at = at[key]; }
+  return at;
+}
+function safeUuid() {
+  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+  const b = new Uint8Array(16);
+  if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(b);
+  else for (let i = 0; i < 16; i++) b[i] = Math.floor(Math.random() * 256);
+  b[6] = (b[6] & 0x0f) | 0x40; b[8] = (b[8] & 0x3f) | 0x80;
+  const h = [...b].map(x => x.toString(16).padStart(2, '0')).join('');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
 
 const tidy = o => JSON.stringify(o, null, 2);
 /** A format with what it does not say cleared, so nothing of the one used before is left behind. */
@@ -109,7 +124,11 @@ export const CUSTOM_TEMPLATES = Object.freeze([
 
 const SLOT = /\{\{\s*(text|lang|emotion|voice|ref_text|ref_lang|model|model1|model2)\s*\}\}/g;
 const KEY_SLOT = /\{\{\s*key\s*\}\}/g, ID_SLOT = /\{\{\s*id\s*\}\}/g;
-const FILE_SLOT = /\{\{\s*ref_audio\s*\}\}/g, BASE64_SLOT = /\{\{\s*ref_audio_base64\s*\}\}/g, REF_SLOT = /\{\{\s*ref_audio(?:_base64)?\s*\}\}/, ONLY_FILE = /^\s*\{\{\s*ref_audio\s*\}\}\s*$/;
+const SAFE_ESC = '\uE001ESC\uE002', SAFE_KEY = '\uE001KEY\uE002', SAFE_ID = '\uE001ID\uE002';
+const SAFE_FILE = '\uE001FILE\uE002', SAFE_B64 = '\uE001B64\uE002';
+const FILE_SLOT = /\{\{\s*ref_audio\s*\}\}/g, BASE64_SLOT = /\{\{\s*ref_audio_base64\s*\}\}/g, REF_SLOT = /\{\{\s*ref_audio(?:_base64)?\s*\}\}/, ONLY_FILE = /^\s*(?:\{\{\s*ref_audio\s*\}\}|\uE001FILE\uE002)\s*$/;
+const markSecretSlots = tpl => String(tpl || '').replace(/\uE001/g, SAFE_ESC).replace(KEY_SLOT, SAFE_KEY).replace(ID_SLOT, SAFE_ID).replace(FILE_SLOT, SAFE_FILE).replace(BASE64_SLOT, SAFE_B64);
+const escapeVal = v => String(v ?? '').replace(/\uE001/g, SAFE_ESC);
 /** Which slots these settings use: what they do not use is not asked for. */
 export function customSlots(p) {
   const used = new Set();
@@ -136,14 +155,17 @@ export function customValues(c, route, line) {
     ref_text: row ? String(row.ref_text || '') : '', ref_lang: row && shortLanguage(row.ref_lang) ? ownLanguage(c.params.langMap, shortLanguage(row.ref_lang)) : lang,
     model1: row ? String(row.model1 || '').trim() : '', model2: row ? String(row.model2 || '').trim() : ''};
 }
-const jsonText = value => JSON.stringify(String(value)).slice(1, -1);
-const fill = (template, values, as) => String(template || '').replace(SLOT, (m, key) => as(values[key] ?? ''));
+const jsonText = value => JSON.stringify(escapeVal(value)).slice(1, -1);
+const fill = (template, values, as) => markSecretSlots(template).replace(SLOT, (m, key) => as(values[key] ?? ''));
+const encodeSafe = value => encodeURIComponent(escapeVal(value));
 
 /** The request for a line (the key is put in only when it is sent, so it never reaches the cache key or the preview). */
 export function buildCustomRequest(c, route, line) {
   const p = c.params, url = String(p.url || '').trim();
   if (!proxyAddress(url) && !/^https?:\/\/[^\s/]+/i.test(url)) throw Error('自己的接口：先在「接口」里填好接口地址（http:// 或 https:// 开头）');
   const values = customValues(c, route, line), method = p.method === 'GET' ? 'GET' : 'POST', template = url + (method === 'POST' ? p.body : '');
+  const usesKey = KEY_SLOT.test([p.headers, url, method === 'POST' ? p.body : ''].join('\n'));
+  KEY_SLOT.lastIndex = 0;
   if (/\{\{\s*voice\s*\}\}/.test(template) && !values.voice) throw Error('请先选择角色音色');
   if (customSlots(p).has('model') && !values.model) throw Error('请先填写接口默认模型，或给角色选择模型');
   if (/[\r\n{}]/.test(values.model)) throw Error('模型 ID 不能包含换行或花括号');
@@ -161,8 +183,8 @@ export function buildCustomRequest(c, route, line) {
   }
   // 换模型: the addresses that load this voice's model (a line whose model slot is empty is left out).
   const before = String(p.before || '').split('\n').map(l => l.trim()).filter(l => proxyAddress(l) || /^https?:\/\//i.test(l))
-    .filter(l => [...l.matchAll(SLOT)].every(([, key]) => !/^model/.test(key) || values[key])).map(l => fill(l, values, encodeURIComponent));
-  return {engine: 'custom', url: fill(url, values, encodeURIComponent), method, ...(body !== undefined ? {body} : {}), headers: String(p.headers || '').replace(/\{\{\s*model\s*\}\}/g,()=>values.model), before,
+    .filter(l => [...l.matchAll(SLOT)].every(([, key]) => !/^model/.test(key) || values[key])).map(l => fill(l, values, encodeSafe));
+  return {engine: 'custom', safeSlots: true, ...(usesKey ? {usesKey: true} : {}), url: fill(url, values, encodeSafe), method, ...(body !== undefined ? {body} : {}), headers: markSecretSlots(p.headers).replace(/\{\{\s*model\s*\}\}/g, () => escapeVal(values.model)), before,
     answer: ['url', 'base64', 'gradio'].includes(p.answer) ? p.answer : 'audio', path: String(p.path || '').trim(), format: 'auto',
     ...(['form', 'multipart'].includes(p.bodyType) ? {bodyType: p.bodyType} : {}), ...(refFile ? {refFile} : {}), ...(Number(p.pcmRate) && Number(p.pcmRate) !== 24000 ? {pcmRate: Number(p.pcmRate)} : {})};
 }
@@ -186,13 +208,25 @@ export function referenceFile(audio) { const bytes = bytesOf(audio); return new 
  * uploaded: where a Gradio app keeps it after it was uploaded there; id: what {{id}} becomes (a new one, unless this
  * line is being sent again).
  */
-export function customInit(request, key = '', {audio = '', uploaded = '', id = crypto.randomUUID()} = {}) {
-  const headers = {}, stamp = text => text.replace(ID_SLOT, id).replace(KEY_SLOT, key);
+export function customInit(request, key = '', {audio = '', uploaded = '', id = safeUuid()} = {}) {
+  const safe = !!request.safeSlots;
+  const headers = {};
+  const stamp = (text, encodeKey = false) => {
+    const kVal = encodeKey ? encodeURIComponent(key) : key;
+    if (safe) return String(text).replaceAll(SAFE_ID, () => id).replaceAll(SAFE_KEY, () => kVal).replaceAll(SAFE_ESC, '\uE001');
+    return String(text).replace(ID_SLOT, () => id).replace(KEY_SLOT, () => kVal);
+  };
+  const stampBody = text => {
+    let s = String(text);
+    if (request.refFile) s = safe ? s.replaceAll(SAFE_B64, () => audio).replaceAll(SAFE_FILE, () => uploaded) : s.replace(BASE64_SLOT, () => audio).replace(FILE_SLOT, () => uploaded);
+    return stamp(s);
+  };
   for (const line of request.headers.split('\n')) {
     const m = line.match(/^\s*([!#$%&'*+.^_`|~0-9A-Za-z-]+)\s*:\s*(.*)$/);
-    if (m) headers[m[1]] = stamp(m[2].replace(KEY_SLOT, key)).trim();
+    if (m) headers[m[1]] = stamp(m[2]).trim();
   }
-  if (key && !/\{\{\s*key\s*\}\}/.test([request.headers, request.url, JSON.stringify(request.body)].join('\n')) && !Object.keys(headers).some(h => h.toLowerCase() === 'authorization')) headers.Authorization = 'Bearer ' + key;
+  const hasKeySlot = safe ? !!request.usesKey : /\{\{\s*key\s*\}\}/.test([request.headers, request.url, JSON.stringify(request.body)].join('\n'));
+  if (key && !hasKeySlot && !Object.keys(headers).some(h => h.toLowerCase() === 'authorization')) headers.Authorization = 'Bearer ' + key;
   const init = {method: request.method, headers};
   if (request.method === 'POST' && request.body !== undefined) {
     const named = Object.keys(headers).find(h => h.toLowerCase() === 'content-type');
@@ -207,11 +241,11 @@ export function customInit(request, key = '', {audio = '', uploaded = '', id = c
         init.body = form;
       }
     } else {
-      init.body = JSON.stringify(eachText(request.body, text => stamp(request.refFile ? text.replace(BASE64_SLOT, audio).replace(FILE_SLOT, uploaded) : text)));
+      init.body = JSON.stringify(eachText(request.body, stampBody));
       if (!named) headers['Content-Type'] = 'application/json';
     }
   }
-  return {url: stamp(request.url.replace(KEY_SLOT, encodeURIComponent(key))), init};
+  return {url: stamp(request.url, true), init};
 }
 
 /** The audio's type from its first bytes (services often say application/octet-stream). */

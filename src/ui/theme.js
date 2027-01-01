@@ -102,6 +102,6 @@ export const CUT = TOKENS + `
 .hold{display:grid;justify-items:center;gap:10px;padding:18px;text-align:center;font-size:13px;color:var(--dim);line-height:1.6;max-width:100%}.hold .scene{display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}.hold .err{color:var(--red);overflow-wrap:anywhere}
 .safe{position:absolute;inset:7%;border:1px dashed var(--line);pointer-events:none}.scrib{color:var(--blue)}.scrib path{stroke-dasharray:130;animation:scrib 2.1s ease-in-out infinite}@keyframes scrib{0%{stroke-dashoffset:130}60%,100%{stroke-dashoffset:0}}
 .redo{position:absolute;inset:0;display:grid;place-items:center;background:color-mix(in srgb,var(--paper) 72%,transparent);font-size:13px}
-.ops{display:flex;align-items:center;gap:0;border-top:1px solid var(--line);padding:2px 4px}.ops button{display:grid;place-items:center;min-width:34px;height:34px;color:var(--dim);border-radius:3px}.ops button:hover:not(:disabled){color:var(--blue);background:var(--sunk)}.ops button:disabled{opacity:.35}.ops .n{font-size:12.5px;color:var(--dim);min-width:30px;text-align:center}.ops i{flex:1}
-@media (pointer:coarse){.ops button{min-width:40px;height:40px}}
+.ops{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:2px 0;border-top:1px solid var(--line);padding:2px 4px}.ops button{display:grid;place-items:center;min-width:34px;height:34px;color:var(--dim);border-radius:3px}.ops button:hover:not(:disabled){color:var(--blue);background:var(--sunk)}.ops button:disabled{opacity:.35}.ops .n{font-size:12.5px;color:var(--dim);min-width:30px;text-align:center}.ops i{flex:1 1 auto;min-width:0}
+@media (pointer:coarse){.ops button{min-width:38px;height:38px}}
 `;

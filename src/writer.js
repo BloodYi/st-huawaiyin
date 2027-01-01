@@ -1,6 +1,7 @@
 // 「提示词」入口：把正文交给文字模型，拿回分镜（要画什么）和台词（谁在说、什么语气）。
 // 每个画面同时写英文句子和 danbooru tag，换引擎重画时不用再请一次模型。
-import {customRequest, listModels} from './core/llm.js';
+import {customRequest, listModels, tavernProfileRequest} from './core/llm.js';
+import {squeeze} from './anchor.js';
 import {ctx, tavernFetch} from './tavern.js';
 import {keyOf} from './settings.js';
 
@@ -23,8 +24,9 @@ const SHAPE = {
 };
 const LANGUAGE = {zh: '中文', ja: '日语', en: '英语', ko: '韩语', yue: '粤语'};
 
-export function planMessages({text, before = [], count = 2, want = {shots: true, lines: false}, cast = [], writer = {}, aspect = 'auto', language = 'zh', wish = '', addCast = true, me = ''}) {
-  const names = cast.map(c => c.name).filter(Boolean), parts = ['你是动画剧组的分镜师兼配音导演。读一段已经写好的正文，按要求整理成 JSON。不续写、不改写正文。'];
+export function planMessages({text, before = [], count = 2, want = {shots: true, lines: false}, cast = [], voiceCast = null, writer = {}, aspect = 'auto', language = 'zh', wish = '', addCast = true, me = ''}) {
+  const names = cast.map(c => c.name).filter(Boolean), voiceNames = (voiceCast || cast).map(c => c.name).filter(Boolean);
+  const parts = ['你是动画剧组的分镜师兼配音导演。读一段已经写好的正文，按要求整理成 JSON。不续写、不改写正文。'];
   if (want.shots) {
     parts.push(`【分镜】挑出最值得画的 ${count} 个瞬间${count > 1 ? '，彼此要明显不同，按正文先后排' : ''}：人物登场、关键动作、情绪到顶点、两人有互动、场景转换。一个画面只定格一个瞬间，不要把前后两个动作写进同一张。
 · 同一场戏里，同一个人在每张图里穿的一样：衣服的款式和颜色用同样的词写，正文写明换了才换。
@@ -36,7 +38,7 @@ ${aspect === 'auto' ? '· 单人、全身、竖向动作用 portrait；两人以
     if (addCast) parts.push(`【新角色】画面里出现了上面没有的、有名字的人，就在 cast 里给他建档：年龄感、体型、发色发型、瞳色、脸上的特征；正文没写的按人设合理补全，以后每张图都照这个画。look 用英文句子，tags 用 danbooru tag（开头写 1girl 或 1boy）。没有新角色就写 "cast":[]。`);
   }
   if (want.lines) parts.push(`【台词】找出正文里每一句真正说出口的话（一般在引号里），旁白、动作、心里想的都不要；按先后顺序，一句一条，一句都不漏。
-· who 写说话人的名字，不写「他」「她」「你」；${names.length ? `已有的名字：${names.join('、')}。` : ''}
+· who 写说话人的名字，不写「他」「她」「你」；${voiceNames.length ? `已有的名字：${voiceNames.join('、')}。` : ''}
 · mood 写这句话的语气，比如 开心、委屈、冷淡、压低声音、撒娇。
 · speak 用${LANGUAGE[language] || language}写：${language === 'zh' ? '和原话一样，只删掉念不出来的符号' : '把这句话完整、自然地翻译过去，不增不减'}。
 · fx：隔着电话、对讲机说的写 "phone"，心声写 "inner"，其它写 ""。`);
@@ -53,52 +55,74 @@ export function ideaMessages({idea, cast = [], writer = {}, aspect = 'auto'}) {
   return [{role: 'system', content: system.content.replace('读一段已经写好的正文，按要求整理成 JSON。不续写、不改写正文。', '用户用几句话说了想要的画面，把它补全成一个可以直接画的镜头，整理成 JSON。用户说到的都要画出来，没说的按常理补。')}, {role: 'user', content: `【想画的画面】\n${idea}\n\n（shots 恰好写 1 个，anchor 留空。）`}];
 }
 
-/** 模型偶尔会包代码块、多写一句、漏个逗号，尽量读出来。 */
-export function readJson(reply) {
+/** 模型偶尔会包代码块、多写一句、漏个逗号，尽量读出来。repaired=true 表示经过截断修补。 */
+export function readJsonMeta(reply) {
   let t = String(reply || '').replace(/<(think|thinking|reasoning)\b[\s\S]*?<\/\1\s*>/gi, '').replace(/```(?:json)?/gi, '').trim();
   const a = t.indexOf('{'); if (a < 0) throw Error('模型没有按格式回答：' + (t.slice(0, 80) || '空的'));
   t = t.slice(a);
   const tries = [t.slice(0, t.lastIndexOf('}') + 1)];
   tries.push(tries[0].replace(/,\s*([}\]])/g, '$1').replace(/}\s*{/g, '},{'));
-  for (const x of tries) try { return JSON.parse(x); } catch { /* 下一种 */ }
+  for (const x of tries) try { return {value: JSON.parse(x), repaired: false}; } catch { /* 下一种 */ }
   // 写到一半被截断：去掉最后一个没写完的对象，把括号补上。
   for (let end = t.lastIndexOf('}'); end > 0; end = t.lastIndexOf('}', end - 1)) {
     const head = t.slice(0, end + 1), open = []; let quoted = false;
     for (let i = 0; i < head.length; i++) { const c = head[i]; if (quoted) { if (c === '\\') i++; else if (c === '"') quoted = false; } else if (c === '"') quoted = true; else if (c === '{' || c === '[') open.push(c === '{' ? '}' : ']'); else if (c === '}' || c === ']') open.pop(); }
     if (quoted) continue;
-    try { return JSON.parse(head + open.reverse().join('')); } catch { /* 再往前 */ }
+    try { return {value: JSON.parse(head + open.reverse().join('')), repaired: true}; } catch { /* 再往前 */ }
   }
   throw Error('模型的回答不完整，可能是回复长度上限太小');
 }
+export function readJson(reply) { return readJsonMeta(reply).value; }
 const str = (v, max = 2000) => String(Array.isArray(v) ? v.join(', ') : v ?? '').trim().slice(0, max);
 const SEX = v => /女|female|girl/i.test(v) ? 'female' : /男|male|boy/i.test(v) ? 'male' : '';
-export function readPlan(reply) {
-  const j = readJson(reply), AT = ['left', 'right', 'center', 'front', 'back'];
+const FIXED_ASPECT = v => ['portrait', 'landscape', 'square'].includes(v) ? v : '';
+export function readPlan(reply, {maxShots = 0, maxPeople = 4, aspect = 'auto', sourceText = ''} = {}) {
+  const {value: j, repaired} = readJsonMeta(reply), AT = ['left', 'right', 'center', 'front', 'back'];
   const list = v => Array.isArray(v) ? v.filter(x => x && typeof x === 'object') : [];
+  const forcedAspect = FIXED_ASPECT(aspect);
+  let shots = list(j.shots).map(x => ({anchor: str(x.anchor, 200), title: str(x.title, 40), aspect: forcedAspect || FIXED_ASPECT(x.aspect) || 'portrait', scene: str(x.scene), tags: str(x.tags),
+    people: list(x.people).slice(0, maxPeople).map(p => ({name: str(p.name, 60), at: AT.includes(p.at) ? p.at : '', act: str(p.act), tags: str(p.tags)}))})).filter(x => x.scene || x.tags);
+  if (maxShots > 0) shots = shots.slice(0, maxShots);
+  let lines = list(j.lines).slice(0, 80).map(l => ({say: str(l.say, 2000).replace(/^[“"「『]+|[”"」』]+$/g, ''), who: str(l.who, 60), sex: SEX(str(l.sex)), mood: str(l.mood, 40), text: str(l.speak || l.say, 3000).replace(/^[“"「『]+|[”"」』]+$/g, ''), fx: ['phone', 'inner'].includes(l.fx) ? l.fx : ''})).filter(l => l.say && l.text);
+  if (sourceText) {
+    const body = squeeze(sourceText);
+    if (body) lines = lines.filter(l => { const needle = squeeze(l.say); return needle && (body.includes(needle) || needle.length > 10 && body.includes(needle.slice(0, 10))); });
+  }
   return {
-    shots: list(j.shots).map(x => ({anchor: str(x.anchor, 200), title: str(x.title, 40), aspect: ['portrait', 'landscape', 'square'].includes(x.aspect) ? x.aspect : 'portrait', scene: str(x.scene), tags: str(x.tags),
-      people: list(x.people).slice(0, 6).map(p => ({name: str(p.name, 60), at: AT.includes(p.at) ? p.at : '', act: str(p.act), tags: str(p.tags)}))})).filter(x => x.scene || x.tags),
-    cast: list(j.cast).map(c => ({name: str(c.name, 60), sex: SEX(str(c.sex)), look: str(c.look), tags: str(c.tags)})).filter(c => c.name && (c.look || c.tags)),
-    lines: list(j.lines).map(l => ({say: str(l.say, 2000).replace(/^[“"「『]+|[”"」』]+$/g, ''), who: str(l.who, 60), sex: SEX(str(l.sex)), mood: str(l.mood, 40), text: str(l.speak || l.say, 3000).replace(/^[“"「『]+|[”"」』]+$/g, ''), fx: ['phone', 'inner'].includes(l.fx) ? l.fx : ''})).filter(l => l.say && l.text),
+    shots,
+    cast: list(j.cast).slice(0, 16).map(c => ({name: str(c.name, 60), sex: SEX(str(c.sex)), look: str(c.look), tags: str(c.tags)})).filter(c => c.name && (c.look || c.tags)),
+    lines,
+    ...(repaired ? {repaired: true} : {}),
   };
 }
 
+// 保护正文中的字面 {{macro}} 不被 SillyTavern / Luker 的宏引擎误展开，并串行化 generateRaw 避免并发覆盖宿主静态 responseLength。
+const shieldMacros = s => String(s || '').replace(/\{\{/g, '{\u200B{').replace(/\}\}/g, '}\u200B}');
+const unshieldMacros = s => String(s || '').replace(/\{\u200B\{/g, '{{').replace(/\}\u200B\}/g, '}}');
+let rawTurn = Promise.resolve();
+const runRawSerial = fn => { const next = rawTurn.catch(() => {}).then(fn); rawTurn = next.catch(() => {}); return next; };
+
 /** 三种来源：酒馆现在用的模型、酒馆的某个连接配置、自己填的接口。 */
-export async function ask(settings, messages, {signal, maxTokens} = {}) {
+export async function ask(settings, messages, {signal, maxTokens, details = false} = {}) {
   const w = settings.writer, c = ctx(), room = maxTokens || w.maxTokens || 6000;
   if (w.source === 'api') {
     if (!w.url || !w.model) throw Error('提示词模型还没填好：到「接口 → 提示词」填地址、密钥并选一个模型');
-    return customRequest({text: {url: w.url, model: w.model, proxy: !!w.proxy, temperature: w.temperature, maxTokens: room}, key: keyOf(settings, 'writer'), prompt: messages, responseLength: room, fetch: tavernFetch, signal});
+    const key = keyOf(settings, 'writer', {strict: 'throw'});
+    const res = await customRequest({text: {url: w.url, model: w.model, proxy: !!w.proxy, temperature: w.temperature, maxTokens: room}, key, prompt: messages, responseLength: room, fetch: tavernFetch, signal, details: true});
+    return details ? res : res.text;
   }
   if (w.source === 'profile') {
-    const svc = c?.ConnectionManagerRequestService; if (!svc?.sendRequest) throw Error('这个酒馆版本不支持连接配置，请改用「自己填接口」');
-    if (!w.profile) throw Error('到「接口 → 提示词」选一个酒馆连接配置');
-    const r = await svc.sendRequest(w.profile, messages, room, {stream: false, signal, extractData: true, includePreset: false, includeInstruct: false}, {temperature: w.temperature});
-    const text = typeof r === 'string' ? r : r?.content ?? r?.choices?.[0]?.message?.content; if (!text) throw Error('连接配置没有返回内容'); return text;
+    const res = await tavernProfileRequest({context: c, text: {profile: w.profile, temperature: w.temperature, maxTokens: room}, prompt: messages, responseLength: room, signal, details: true});
+    return details ? res : res.text;
   }
   if (!c?.generateRaw) throw Error('这个酒馆版本不支持后台生成，请改用「自己填接口」');
-  const text = await c.generateRaw({prompt: messages[1].content, systemPrompt: messages[0].content, responseLength: room, trimNames: false});
+  const text = await runRawSerial(async () => {
+    if (signal?.aborted) throw new DOMException('已停止', 'AbortError');
+    const out = await c.generateRaw({prompt: shieldMacros(messages[1].content), systemPrompt: shieldMacros(messages[0].content), responseLength: room, trimNames: false, ...(signal ? {signal} : {})});
+    if (signal?.aborted) throw new DOMException('已停止', 'AbortError');
+    return unshieldMacros(out);
+  });
   if (!String(text || '').trim()) throw Error('酒馆的模型没有返回内容');
-  return text;
+  return details ? {text, meta: {}} : text;
 }
-export const writerModels = settings => listModels({text: {url: settings.writer.url, proxy: !!settings.writer.proxy}, key: keyOf(settings, 'writer'), fetch: tavernFetch});
+export const writerModels = settings => listModels({text: {url: settings.writer.url, proxy: !!settings.writer.proxy}, key: keyOf(settings, 'writer', {strict: 'throw'}), fetch: tavernFetch});

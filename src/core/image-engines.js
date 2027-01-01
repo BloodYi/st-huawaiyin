@@ -29,11 +29,11 @@ export function gptBase(value, pageProtocol = globalThis.location?.protocol) {
   const raw = String(value ?? '').trim();
   if (!raw) return '';
   const proxy = proxyAddress(raw);
-  if (proxy) { let path = proxy.replace(/\/+$/, '').replace(/\/images\/(generations|edits)$/i, ''); if (!/\/v\d+$/i.test(path)) path += '/v1'; return path; }
+  if (proxy) { let path = proxy.replace(/\/+$/, '').replace(/\/(?:images\/(?:generations|edits)|chat\/completions)$/i, ''); if (!/\/v\d+$/i.test(path)) path += '/v1'; return path; }
   let url; try { url = new URL(raw); } catch { throw Error('接口地址格式不对，要以 https:// 开头'); }
   if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw Error('接口地址格式不对：以 https:// 开头，不带 ? 和 #');
   if (url.protocol === 'http:' && pageProtocol === 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) throw Error('酒馆是用 HTTPS 打开的，浏览器不允许连 http:// 的接口，请换成 HTTPS 地址');
-  let path = url.pathname.replace(/\/+$/, '').replace(/\/images\/(generations|edits)$/i, '');
+  let path = url.pathname.replace(/\/+$/, '').replace(/\/(?:images\/(?:generations|edits)|chat\/completions)$/i, '');
   if (!/\/v\d+$/i.test(path)) path += '/v1';
   return url.origin + path;
 }
@@ -427,7 +427,7 @@ export const DEFAULT_COMFY_WORKFLOW = JSON.stringify({
   6: {class_type: 'CLIPTextEncode', inputs: {clip: ['4', 1], text: '%prompt%'}},
   7: {class_type: 'CLIPTextEncode', inputs: {clip: ['4', 1], text: '%negative_prompt%'}},
   8: {class_type: 'VAEDecode', inputs: {samples: ['3', 0], vae: ['4', 2]}},
-  9: {class_type: 'SaveImage', inputs: {filename_prefix: 'ST-iPhonie', images: ['8', 0]}}
+  9: {class_type: 'SaveImage', inputs: {filename_prefix: 'huawaiyin', images: ['8', 0]}}
 }, null, 2);
 /**
  * The same for a model kept on its own (ComfyUI's diffusion_models: anima, Flux and the like), whose text encoder
@@ -441,7 +441,7 @@ const unetWorkflow = loader => JSON.stringify({
   6: {class_type: 'CLIPTextEncode', inputs: {clip: ['10', 0], text: '%prompt%'}},
   7: {class_type: 'CLIPTextEncode', inputs: {clip: ['10', 0], text: '%negative_prompt%'}},
   8: {class_type: 'VAEDecode', inputs: {samples: ['3', 0], vae: ['11', 0]}},
-  9: {class_type: 'SaveImage', inputs: {filename_prefix: 'ST-iPhonie', images: ['8', 0]}},
+  9: {class_type: 'SaveImage', inputs: {filename_prefix: 'huawaiyin', images: ['8', 0]}},
   10: {class_type: 'CLIPLoader', inputs: {clip_name: '%clip%', type: '%clip_type%'}},
   11: {class_type: 'VAELoader', inputs: {vae_name: '%vae%'}}
 }, null, 2);
@@ -682,14 +682,14 @@ export function comfyPrompt({prompt = '', negative = '', characters = [], chunks
 
 /** The workflow with every placeholder filled; a placeholder left over is named so the user can fix the workflow. */
 export function fillWorkflow(text, values) {
-  let out = String(text || defaultWorkflow(values));
-  for (const [name, value] of Object.entries(values)) out = out.replaceAll(`"%${name}%"`, () => JSON.stringify(value));
-  // Words kept around the prompt ("worst quality, %negative_prompt%"), without a comma left hanging when there is nothing to add.
-  if (!values.negative_prompt) out = out.replace(/,\s*%negative_prompt%/g, '');
-  out = out.replace(/%(prompt|negative_prompt)%/g, (mark, name) => Object.hasOwn(values, name) ? JSON.stringify(String(values[name])).slice(1, -1) : mark);
-  const left = workflowPlaceholders(out);
-  if (left.length) throw Error('工作流里有插件不认识的占位符：' + left.map(x => `%${x}%`).join('、') + '。请在 ComfyUI 里把它们换成具体的值');
-  return out;
+  const src = String(text || defaultWorkflow(values));
+  const unknown = workflowPlaceholders(src).filter(name => !Object.hasOwn(values, name));
+  if (unknown.length) throw Error('工作流里有插件不认识的占位符：' + unknown.map(x => `%${x}%`).join('、') + '。请在 ComfyUI 里把它们换成具体的值');
+  return src.replace(/"%([a-z_]+)%"|,\s*%negative_prompt%|%(prompt|negative_prompt)%/g, (mark, quoted, inline) => {
+    if (quoted) return Object.hasOwn(values, quoted) ? JSON.stringify(values[quoted]) : mark;
+    if (inline) return Object.hasOwn(values, inline) ? JSON.stringify(String(values[inline])).slice(1, -1) : mark;
+    return values.negative_prompt ? ', ' + JSON.stringify(String(values.negative_prompt)).slice(1, -1) : '';
+  });
 }
 export function comfyValues(c, {prompt, negative, width, height, seed}) {
   const used = workflowPlaceholders(c.workflow || defaultWorkflow(c));
@@ -701,9 +701,11 @@ export function comfyValues(c, {prompt, negative, width, height, seed}) {
 
 /** Calls the tavern's ComfyUI proxy. headers: the tavern's request headers (CSRF token). */
 async function tavern(fetch, headers, path, body, signal) {
+  const timeout = AbortSignal.timeout(path === 'generate' ? 300000 : 25000);
+  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
   let response;
-  try { response = await fetch('/api/sd/comfy/' + path, {method: 'POST', headers: {'Content-Type': 'application/json', ...headers}, body: JSON.stringify(body), signal}); }
-  catch (error) { if (error?.name === 'AbortError') throw error; throw Error('连不上酒馆服务器'); }
+  try { response = await fetch('/api/sd/comfy/' + path, {method: 'POST', headers: {'Content-Type': 'application/json', ...headers}, body: JSON.stringify(body), signal: combined}); }
+  catch (error) { if (signal?.aborted) throw new DOMException('已停止', 'AbortError'); if (timeout.aborted || error?.name === 'TimeoutError') throw Error('ComfyUI 响应超时'); if (error?.name === 'AbortError') throw error; throw Error('连不上酒馆服务器'); }
   return response;
 }
 const COMFY_UNREACHABLE = /fetch failed|ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ETIMEDOUT|error sending request|connection refused|timed out/i;

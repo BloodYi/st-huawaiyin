@@ -16,20 +16,21 @@ const scrib = () => { const s = icon('pencil', 34); s.setAttribute('class', 'scr
 const DOING = {wait: '排队中', draw: '正在画', save: '存进酒馆'};
 
 function card(m, shot, n) {
-  const host = dress(h('hwy-cut', {'data-id': shot.id})), root = host.attachShadow({mode: 'open'}), pics = shot.pics || [], i = Math.min(shot.sel ?? 0, pics.length - 1), pic = pics[i], job = jobs.get(shot.id), busy = job && job.state !== 'error', engine = busy ? job.engine : pic?.engine || app.s.engine;
+  const host = dress(h('hwy-cut', {'data-id': shot.id})), root = host.attachShadow({mode: 'open'}), pics = shot.pics || [], i = Math.min(shot.sel ?? 0, pics.length - 1), pic = pics[i], job = jobs.get(shot.id), busy = job && job.state !== 'error', engine = busy ? job.engine : pic?.engine || shot.engine || app.s.engine, styleId = busy ? job.style : pic?.style || shot.style;
   for (const e of ['click', 'mousedown', 'pointerdown', 'keydown', 'contextmenu', 'dblclick']) host.addEventListener(e, x => x.stopPropagation());
   const time = h('span', {}, ''), tick = () => { if (!host.isConnected && host.dataset.seen) return clearInterval(t); host.dataset.seen = 1; time.textContent = job.state === 'draw' ? ` ${Math.round((Date.now() - job.since) / 1000)} 秒` : ''; }, t = busy ? setInterval(tick, 1000) : 0;
-  const status = busy ? h('div', {class: 'hold'}, scrib(), h('div', {}, DOING[job.state], time)) : job?.error ? h('div', {class: 'hold'}, h('div', {class: 'err'}, job.error), btn('再试一次', {icon: 'redo', small: true, onclick: () => paintShot(m, shot.id).catch(() => {})})) : null;
-  const view = pic ? h('div', {class: 'view'}, h('img', {src: pic.path, alt: shot.title, loading: 'lazy', width: pic.w || null, height: pic.h || null, onclick: () => lightbox(pics, i, {onremove: p => changeShot(m, shot.id, {pics: shot.pics.filter(x => x !== p), sel: 0})})}), status && h('div', {class: 'redo'}, status))
-    : h('div', {class: 'view blank', style: `--r:${RATIO[shot.aspect] || '2/3'}`}, h('div', {class: 'safe'}), status || h('div', {class: 'hold'}, h('div', {class: 'scene'}, shot.anchor || shot.scene), btn('画这张', {icon: 'pencil', kind: 'main', onclick: () => paintShot(m, shot.id).catch(() => {})})));
+  const retryTarget = {engine: job?.engine || shot.engine, style: job?.style || shot.style};
+  const status = busy ? h('div', {class: 'hold'}, scrib(), h('div', {}, DOING[job.state], time)) : job?.error ? h('div', {class: 'hold'}, h('div', {class: 'err'}, job.error), btn(job.made ? '重试存图' : '再试一次', {icon: 'redo', small: true, onclick: () => paintShot(m, shot.id, retryTarget).catch(() => {})})) : null;
+  const view = pic ? h('div', {class: 'view'}, h('img', {src: pic.path, alt: shot.title, loading: 'lazy', referrerpolicy: 'no-referrer', width: pic.w || null, height: pic.h || null, onclick: () => lightbox(pics, i, {onremove: p => changeShot(m, shot.id, {pics: shot.pics.filter(x => x !== p), sel: 0})})}), status && h('div', {class: 'redo'}, status))
+    : h('div', {class: 'view blank', style: `--r:${RATIO[shot.aspect] || '2/3'}`}, h('div', {class: 'safe'}), status || h('div', {class: 'hold'}, h('div', {class: 'scene'}, shot.anchor || shot.scene), btn('画这张', {icon: 'pencil', kind: 'main', onclick: () => paintShot(m, shot.id, {engine: shot.engine, style: shot.style}).catch(() => {})})));
   const op = (name, title, run, off) => h('button', {type: 'button', title, 'aria-label': title, disabled: off, onclick: run}, icon(name, 17));
   root.append(h('style', {}, CUT), h('div', {class: 'cut', style: `--w:${WIDE[app.s.story.size] || WIDE.medium};${tint(engine)}`},
     h('div', {class: 'top'}, pegs(), h('span', {class: 'no title'}, 'C-' + String(n).padStart(2, '0')), h('b', {}, shot.title || '画面'), h('small', {}, pic && !busy ? picLabel(pic) : ENGINE_NAMES[engine])),
     view,
     h('div', {class: 'ops'}, pics.length > 1 && [op('left', '上一版', () => changeShot(m, shot.id, {sel: (i - 1 + pics.length) % pics.length})), h('span', {class: 'n'}, `${i + 1}/${pics.length}`), op('right', '下一版', () => changeShot(m, shot.id, {sel: (i + 1) % pics.length}))], h('i'),
       busy ? op('stop', '停下', () => stopShot(m, shot.id)) : pic && op('redo', '重画一张', () => paintShot(m, shot.id, {engine: pic.engine, style: pic.style}).catch(() => {})),
-      op('swap', '换引擎或画风', e => popup(e.currentTarget, close => swapForm({engine, style: pic?.style, go: o => { close(); paintShot(m, shot.id, o).catch(() => {}); }})), busy),
-      op('pencil', '改画面', () => editShot(m, shot)), pic && op('down', '下载', () => download(pic.path, pic.path.split('/').at(-1))), op('trash', '拿掉这个画面', async () => { if (!pics.length || await sure('拿掉这个画面', '它会从这一楼消失，图片仍留在画廊里。', '拿掉')) removeShot(m, shot.id); }))));
+      op('swap', '换引擎或画风', e => popup(e.currentTarget, close => swapForm({engine, style: styleId, go: o => { close(); paintShot(m, shot.id, o).catch(() => {}); }})), busy),
+      op('pencil', '改画面', () => editShot(m, shot), busy), pic && op('down', '下载', () => download(pic.path, pic.path.split('/').at(-1))), op('trash', '拿掉这个画面', async () => { if (!pics.length || await sure('拿掉这个画面', '它会从这一楼消失，图片仍留在画廊里。', '拿掉')) removeShot(m, shot.id); }))));
   return host;
 }
 /** 选引擎和画风的小表单（楼层卡片和配图菜单共用）。 */
@@ -51,7 +52,7 @@ export function editShot(m, shot) {
     field('画面（英文句子，GPT 和 Banana 用）', text(o, 'scene', {area: 4, ...quiet})), field('画面 tag（NovelAI、ComfyUI 用）', text(o, 'tags', {area: 3, mono: true, ...quiet})),
     ...o.people.map((p, i) => h('div', {class: 'block'}, h('div', {class: 'bar'}, h('h3', {}, p.name || `人物 ${i + 1}`), h('span', {class: 'gap'}), btn('移除', {small: true, icon: 'trash', onclick: () => { o.people.splice(i, 1); draw(); }})), h('div', {class: 'grid2'}, field('名字', text(p, 'name', quiet)), field('位置', pick(p, 'at', [['', '不限'], ['left', '左'], ['right', '右'], ['center', '中间'], ['front', '前景'], ['back', '背景']], quiet))), field('衣着、动作、表情（英文）', text(p, 'act', {area: 2, ...quiet})), field('tag', text(p, 'tags', {area: 2, mono: true, ...quiet})))),
     btn('加一个人', {icon: 'plus', small: true, onclick: () => { o.people.push({name: '', at: '', act: '', tags: ''}); draw(); }})]); draw(); return body; },
-  api => [btn('只保存', {onclick: () => { changeShot(m, shot.id, o); api.close(); }}), h('span', {class: 'gap'}), btn('保存并重画', {icon: 'pencil', kind: 'main', onclick: () => { changeShot(m, shot.id, o); api.close(); paintShot(m, shot.id).catch(() => {}); }})]);
+  api => [btn('只保存', {onclick: () => { changeShot(m, shot.id, o); api.close(); }}), h('span', {class: 'gap'}), btn('保存并重画', {icon: 'pencil', kind: 'main', onclick: () => { const cur = jobs.get(shot.id); if (cur?.state && cur.state !== 'error') throw Error('这张图正在生成中，请先停下再重画'); changeShot(m, shot.id, o); api.close(); paintShot(m, shot.id, {engine: shot.engine, style: shot.style}).catch(() => {}); }})]);
   return s;
 }
 
@@ -59,7 +60,8 @@ export function editShot(m, shot) {
 function wave(m, i, line) {
   const b = h('button', {type: 'button', class: 'hwy-say', 'data-i': i, 'data-id': lineId(m, i), 'data-state': 'idle', title: `${line.who}${line.mood ? ' · ' + line.mood : ''}${line.text !== line.say ? '\n' + line.text : ''}`, 'aria-label': `播放：${line.say.slice(0, 40)}`}, h('i'), h('i'), h('i'), h('i'), h('i'));
   if (!voiceFor(settingsHere(), line)) b.dataset.mute = '';
-  const menu = at => popup(at, [{icon: 'redo', label: '重新生成这句', run: () => sayLine(m, i, {fresh: true})}, {icon: 'person', label: `换「${line.who}」的音色`, run: () => emit('need-voice', {who: line.who, sex: line.sex})}, {icon: 'down', label: '下载这句', run: async () => { const blob = await speech(settingsHere(), line); download(blob, `${line.who}-${line.say.slice(0, 12)}.${/wav/.test(blob.type) ? 'wav' : /ogg|opus/.test(blob.type) ? 'ogg' : 'mp3'}`); }}]);
+  const extOf = type => /wav/.test(type) ? 'wav' : /flac/.test(type) ? 'flac' : /mp4|m4a/.test(type) ? 'm4a' : /webm/.test(type) ? 'webm' : /ogg|opus/.test(type) ? 'ogg' : 'mp3';
+  const menu = at => popup(at, [{icon: 'redo', label: '重新生成这句', run: () => sayLine(m, i, {fresh: true})}, {icon: 'person', label: `换「${line.who}」的音色`, run: () => emit('need-voice', {who: line.who, sex: line.sex})}, {icon: 'down', label: '下载这句', run: async () => { const blob = await speech(settingsHere(), line); download(blob, `${line.who}-${line.say.slice(0, 12)}.${extOf(blob.type)}`); }}]);
   let held = 0, long = false; const drop = () => clearTimeout(held);
   b.addEventListener('pointerdown', e => { e.stopPropagation(); long = false; held = setTimeout(() => { long = true; menu(b); }, 550); }); ['pointerup', 'pointerleave', 'pointercancel'].forEach(x => b.addEventListener(x, drop));
   b.addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); drop(); if (!long) { long = true; menu(b); } });
@@ -67,22 +69,27 @@ function wave(m, i, line) {
 }
 let beat = 0;
 function showPlaying(now) {
-  for (const b of document.querySelectorAll('.hwy-say')) { const mine = now?.id === b.dataset.id; b.dataset.state = mine ? now.state : 'idle'; if (!mine || now.state !== 'playing') for (const i of b.children) i.style.removeProperty('--s'); }
-  for (const a of document.querySelectorAll('.hwy-all')) { const live = !!player.queue && now?.id?.startsWith(a.dataset.mes + ':'); a.toggleAttribute('data-on', live); a.firstChild.replaceWith(icon(live ? 'stop' : 'play', 13)); a.lastChild.textContent = live ? '停下' : a.dataset.label; }
+  for (const b of document.querySelectorAll('#chat .mes .hwy-say')) { const mine = now?.id === b.dataset.id; b.dataset.state = mine ? now.state : 'idle'; if (!mine || now.state !== 'playing') for (const i of b.children) i.style.removeProperty('--s'); }
+  for (const a of document.querySelectorAll('#chat .mes .hwy-all')) { const live = !!player.queue && now?.id?.startsWith(a.dataset.mes + ':'); a.toggleAttribute('data-on', live); if (a.firstChild) a.firstChild.replaceWith(icon(live ? 'stop' : 'play', 13)); if (a.lastChild) a.lastChild.textContent = live ? '停下' : a.dataset.label; }
   cancelAnimationFrame(beat); if (now?.state !== 'playing') return;
-  const move = () => { const b = document.querySelector(`.hwy-say[data-id="${now.id}"]`), v = player.bars(); if (player.now !== now) return; if (b) [...b.children].forEach((x, i) => x.style.setProperty('--s', String(.18 + v[i] * .82))); beat = requestAnimationFrame(move); }; move();
+  const move = () => { const b = document.querySelector(`#chat .mes .hwy-say[data-id="${CSS.escape(now.id)}"]`), v = player.bars(); if (player.now !== now) return; if (b) [...b.children].forEach((x, i) => x.style.setProperty('--s', String(.18 + v[i] * .82))); beat = requestAnimationFrame(move); }; move();
 }
 
 // ---------- 放进楼层 ----------
-const stampOf = (m, lines) => { const d = dataOf(m); return JSON.stringify([m.mes?.length, app.s.on, app.s.story.size, app.s.look.theme, app.s.voice.on, (d?.shots || []).map(s => [s.id, s.title, s.sel, s.aspect, s.pics?.map(p => p.path), jobs.get(s.id)?.state, jobs.get(s.id)?.error]), lines.map(l => [l.say, l.who, l.text, !!voiceFor(settingsHere(), l)]), d?.swipe]); };
+const quickHash = s => { const t = String(s || ''); let h1 = 2166136261; for (let i = 0; i < t.length; i++) { h1 ^= t.charCodeAt(i); h1 = Math.imul(h1, 16777619); } return `${t.length}:${(h1 >>> 0).toString(36)}`; };
+const stampOf = (id, m, lines) => { const d = dataOf(m); return JSON.stringify([id, m.swipe_id ?? 0, quickHash(m.mes), app.s.on, app.s.story.size, app.s.look.theme, app.s.voice.on, app.s.voice.source, (d?.shots || []).map(s => [s.id, s.title, s.sel, s.aspect, s.engine, s.style, s.pics?.map(p => p.path), jobs.get(s.id)?.state, jobs.get(s.id)?.error]), lines.map(l => [l.say, l.who, l.mood, l.fx, l.text, !!voiceFor(settingsHere(), l)]), d?.swipe]); };
 export function render(id) {
-  const mes = document.querySelector(`#chat .mes[mesid="${id}"]`), root = mes?.querySelector('.mes_text'), m = ctx().chat[id]; if (!root || !m || root.querySelector('textarea')) return;
-  const b = mes.querySelector('.hwy-plan'); if (b) b.toggleAttribute('data-busy', planning.has(m) || (dataOf(m)?.shots || []).some(s => jobs.get(s.id)?.state && jobs.get(s.id).state !== 'error'));
-  const lines = linesOf(m), shots = app.s.on ? dataOf(m)?.shots || [] : [], sign = stampOf(m, lines), there = root.querySelectorAll('hwy-cut').length === shots.length && (!lines.length || root.querySelector('hwy-strip'));
-  if (root.__hwy === sign && there) return;
-  root.querySelectorAll('hwy-cut,hwy-strip,.hwy-say').forEach(x => x.remove()); root.normalize(); root.__hwy = sign; if (!shots.length && !lines.length) return;
-  const read = readText(root), jobsHere = []; let from = 0;
-  lines.forEach((l, i) => { const at = locate(read, l.say, from); if (!at) return; from = at[1]; jobsHere.push({end: at[1], put: () => insertAfter(read, at[1], wave(m, i, l))}); });
+  const mes = document.querySelector(`#chat .mes[mesid="${id}"]`), root = mes?.querySelector('.mes_text'), m = ctx()?.chat?.[id]; if (!root || !m || root.querySelector('textarea')) return;
+  const b = mes.querySelector('.hwy-plan'); if (b) { b.hidden = !app.s.on; b.toggleAttribute('data-busy', planning.has(m) || (dataOf(m)?.shots || []).some(s => jobs.get(s.id)?.state && jobs.get(s.id).state !== 'error')); }
+  const lines = linesOf(m), shots = app.s.on ? dataOf(m)?.shots || [] : [], sign = stampOf(id, m, lines);
+  const waves = root.querySelectorAll('.hwy-say');
+  const wavesOk = !lines.length ? waves.length === 0 : !!root.querySelector('hwy-strip') && (!waves.length || String(waves[0].dataset.id || '').startsWith(`${id}:${m.swipe_id ?? 0}:`)) && waves.length === (root.__hwyWaves ?? waves.length);
+  const there = root.querySelectorAll('hwy-cut').length === shots.length && wavesOk;
+  if (root.__hwy === sign && there) { root.querySelectorAll('hwy-cut').forEach(dress); return; }
+  root.querySelectorAll('hwy-cut,hwy-strip,.hwy-say').forEach(x => x.remove()); root.normalize(); root.__hwy = sign; root.__hwyWaves = 0; if (!shots.length && !lines.length) return;
+  const read = readText(root), jobsHere = []; let from = 0, placedWaves = 0;
+  lines.forEach((l, i) => { const at = locate(read, l.say, from, {preferQuote: true, wrap: false}); if (!at) return; from = at[1]; placedWaves++; jobsHere.push({end: at[1], put: () => insertAfter(read, at[1], wave(m, i, l))}); });
+  root.__hwyWaves = placedWaves;
   const tail = [];
   // 编号按正文里的先后，不按写分镜的先后。
   const spots = new Map(shots.map(s => [s, locate(read, s.anchor)])), order = [...shots].sort((a, b) => (spots.get(a)?.[1] ?? 1e9) - (spots.get(b)?.[1] ?? 1e9));
@@ -95,9 +102,12 @@ export function renderAll() { for (const el of document.querySelectorAll('#chat 
 
 /** 每一楼右上角的按钮：点开选几张、什么画风，或者只配音。 */
 export function messageButton() {
-  const make = () => h('div', {class: 'mes_button hwy-plan fa-solid fa-clapperboard interactable', title: '画外音：配图、配音', tabindex: 0});
+  const make = () => h('div', {class: 'mes_button hwy-plan fa-solid fa-clapperboard interactable', title: '画外音：配图、配音', tabindex: 0, hidden: !app.s.on});
   const tpl = document.querySelector('#message_template .mes_buttons'); if (tpl && !tpl.querySelector('.hwy-plan')) tpl.prepend(make());
-  for (const el of document.querySelectorAll('#chat .mes_buttons')) if (!el.querySelector('.hwy-plan')) el.prepend(make());
+  for (const el of document.querySelectorAll('#chat .mes_buttons')) {
+    const btn1 = el.querySelector('.hwy-plan') || (el.prepend(make()), el.querySelector('.hwy-plan'));
+    if (btn1) btn1.hidden = !app.s.on;
+  }
 }
 export function messageMenu(at, id) {
   const m = ctx().chat[id]; if (!m) return; const o = {count: app.s.story.count, wish: ''};
@@ -113,8 +123,12 @@ export function messageMenu(at, id) {
 export function pickup(shellRoot) {
   let chip = null; const off = () => { chip?.remove(); chip = null; };
   const look = () => { const sel = getSelection(), words = sel?.toString().trim(); off(); if (!app.s.on || !app.s.story.pick || !words || words.length < 4 || words.length > 300 || !sel.rangeCount) return;
-    const node = sel.anchorNode?.nodeType === 1 ? sel.anchorNode : sel.anchorNode?.parentElement, mes = node?.closest?.('#chat .mes'); if (!node?.closest?.('.mes_text') || node.closest('textarea')) return; const r = sel.getRangeAt(0).getBoundingClientRect(); if (!r.width || r.bottom < 0 || r.top > innerHeight) return;
-    chip = h('div', {class: 'pickup'}, h('button', {type: 'button', onpointerdown: e => e.preventDefault(), onclick: () => { const id = Number(mes.getAttribute('mesid')); off(); getSelection().removeAllRanges(); plan(id, {anchor: words.slice(0, 200), count: 1}).catch(e => say(e.message, 'error')); }}, icon('pencil', 15), '画这句')); shellRoot.append(chip); chip.style.left = Math.max(8, Math.min(innerWidth - 110, r.right - 50)) + 'px'; chip.style.top = Math.min(innerHeight - 50, r.bottom + (matchMedia('(pointer:coarse)').matches ? 34 : 8)) + 'px'; };
+    const elOf = n => n?.nodeType === 1 ? n : n?.parentElement;
+    const startEl = elOf(sel.anchorNode), endEl = elOf(sel.focusNode);
+    const startMes = startEl?.closest?.('#chat .mes'), endMes = endEl?.closest?.('#chat .mes');
+    if (!startMes || startMes !== endMes || !startEl?.closest?.('.mes_text') || !endEl?.closest?.('.mes_text') || startEl.closest('textarea') || endEl.closest('textarea')) return;
+    const r = sel.getRangeAt(0).getBoundingClientRect(); if (!r.width || r.bottom < 0 || r.top > innerHeight) return;
+    chip = h('div', {class: 'pickup'}, h('button', {type: 'button', onpointerdown: e => e.preventDefault(), onclick: () => { const id = Number(startMes.getAttribute('mesid')); off(); getSelection().removeAllRanges(); plan(id, {anchor: words.slice(0, 200), count: 1}).catch(e => say(e.message, 'error')); }}, icon('pencil', 15), '画这句')); shellRoot.append(chip); chip.style.left = Math.max(8, Math.min(innerWidth - 110, r.right - 50)) + 'px'; chip.style.top = Math.min(innerHeight - 50, r.bottom + (matchMedia('(pointer:coarse)').matches ? 34 : 8)) + 'px'; };
   let t = 0; document.addEventListener('selectionchange', () => { clearTimeout(t); t = setTimeout(look, 260); });
 }
 on('message', render);

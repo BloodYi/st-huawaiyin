@@ -134,8 +134,9 @@ export async function streamText(response, info = {}) {
   const take = block => {
     const data = block.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trim()).join('');
     if (data) events = true; else if (!events && raw.length < 4_000_000) raw += block + '\n\n';
-    if (!data || data === '[DONE]') return;
-    let json; try { json = JSON.parse(data); } catch { return; }
+    if (!data) return;
+    if (data === '[DONE]') { info.done = true; return; }
+    let json; try { json = JSON.parse(data); } catch { info.badFrames = (info.badFrames || 0) + 1; return; }
     const message = json?.error?.message || (typeof json?.error === 'string' ? json.error : '');
     if (message) throw Error(redactSecrets(message, [info.key]).slice(0, 300));
     info.alive?.();
@@ -311,10 +312,14 @@ export async function customRequest({text, key, prompt, responseLength, fetch: s
     const info = details ? {onChunk: json => responseMetadata(json, meta), onProgress: content => onProgress?.(content, meta)} : {};
     const reply = await first.read(alive => streamText(first.response, Object.assign(info, {alive, key})));
     if (info.finish) meta.finish = info.finish;
+    if (info.badFrames) meta.badFrames = info.badFrames;
+    if (info.done) meta.done = true;
+    if (info.badFrames && !info.done && !info.finish) meta.corrupted = true;
     if (reply.trim()) return finish(reply);
     if (info.thought) throw thoughtOnly(info.finish);
     // Not a stream after all: an ordinary answer that did not say so.
     if (info.raw) { const plain = fromJson(info.raw); if (plain) return finish(plain); }
+    if (info.badFrames) throw Error('文字模型：流式响应中存在损坏的数据帧，未收到完整内容');
   }
   // Nothing yet: once more without streaming.
   const second = await post(false);

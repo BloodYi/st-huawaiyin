@@ -5,9 +5,10 @@ const LIMIT=64*1024*1024;
 export function turboUrl(request) {
   const root=new URL(request.url);
   if(!['https:','http:'].includes(root.protocol))throw Error('ElevenLabs 接口地址不安全');
+  const basePath=root.pathname.replace(/\/v1\/text-to-speech\/.*$/i,'').replace(/\/+$/,'');
   const url=new URL(root.origin);
   url.protocol=root.protocol==='https:'?'wss:':'ws:';
-  url.pathname='/v1/text-to-dialogue/stream-input';
+  url.pathname=basePath+'/v1/text-to-dialogue/stream-input';
   url.searchParams.set('model_id','eleven_v4_turbo');
   url.searchParams.set('output_format',String(request.format||'mp3_44100_128'));
   const language=request.body?.language_code;
@@ -29,6 +30,16 @@ export function turboFrames(request,key) {
     if(Object.keys(filtered).length)first.voice_settings=filtered;
   }
   return [first,{inputs:[{text,voice_id:voice,new_turn:true}]},{close_socket:true}];
+}
+function g711Pcm(chunks,bytes,alaw){
+ const out=new Uint8Array(bytes*2),v=new DataView(out.buffer);let at=0;
+ for(const chunk of chunks)for(let i=0;i<chunk.length;i++){
+  let b=chunk[i],n;
+  if(alaw){b^=0x55;const seg=(b&112)>>4;n=(b&15)<<4;if(seg===0)n+=8;else{n+=264;if(seg>1)n<<=seg-1;}n=b&128?n:-n;}
+  else{b=~b&255;n=(((b&15)<<3)+132)<<((b&112)>>4);n=(b&128)?132-n:n-132;}
+  v.setInt16(at*2,n,true);at++;
+ }
+ return out;
 }
 function wavPcm(chunks,bytes,rate) {
  const out=new Uint8Array(44+bytes),v=new DataView(out.buffer);
@@ -76,7 +87,10 @@ export async function elevenTurboSpeech(request,key,signal,{WebSocketImpl=global
    if(data.is_final){
     if(!size){finish(Error('Eleven v4 Turbo 没有返回声音'));return;}
     const format=String(request.format||'mp3_44100_128');
-    if(format.startsWith('pcm_')){
+    if(format.startsWith('ulaw_')||format.startsWith('alaw_')){
+     const rate=Number(format.split('_')[1])||8000,pcm=g711Pcm(chunks,size,format.startsWith('alaw_'));
+     finish(null,new Blob([wavPcm([pcm],pcm.length,rate)],{type:'audio/wav'}));
+    }else if(format.startsWith('pcm_')){
      const rate=Number(format.split('_')[1]);
      if(!Number.isFinite(rate)||rate<8000||rate>96000||size%2){finish(Error('Eleven v4 Turbo 返回的 PCM 数据无效'));return;}
      finish(null,new Blob([wavPcm(chunks,size,rate)],{type:'audio/wav'}));

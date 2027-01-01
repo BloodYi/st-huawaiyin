@@ -46,7 +46,7 @@ export function getArkModelCatalog(baseUrl, purpose = 'chat') {
   };
 }
 
-const RECENT_MODELS_KEY = 'st-iphonie.recentModels.v1';
+const RECENT_MODELS_KEY = 'huawaiyin.recentModels.v1';
 const MAX_HOSTS = 24;
 const MAX_PER_HOST = 12;
 

@@ -55,7 +55,8 @@ export function composeNai({shot, style = {}, cast = [], artist = '', extra = ''
   const prompt = joinTags(artist, style.front, plain(shot.tags || shot.scene), style.back, extra);
   const characters = people.map(p => {
     const c = castOf(cast, p.name);
-    return {prompt: joinTags(plain(c?.tags || ''), plain(p.tags || (c?.tags ? '' : p.act))), negative: clean(c?.negative || ''), ...(people.length > 1 && AT[p.at] ? {center: AT[p.at]} : {})};
+    const look = plain(c?.tags || c?.look || ''), act = plain(p.tags || p.act || '');
+    return {prompt: joinTags(look, act), negative: clean(c?.negative || ''), ...(AT[p.at] ? {center: AT[p.at]} : {})};
   }).filter(c => c.prompt);
   return {prompt, negative: joinTags(style.negative, negative), characters};
 }
@@ -68,7 +69,7 @@ export function naiWeightsToSd(text) {
 
 /** ComfyUI / SD WebUI：人物直接接在画面后面。 */
 export function composeSd({shot, style = {}, cast = [], extra = '', negative = ''}) {
-  const people = (shot.people || []).map(p => { const c = castOf(cast, p.name); return {words: joinTags(c?.tags || '', p.tags || ''), negative: clean(c?.negative || '')}; }).filter(p => p.words);
+  const people = (shot.people || []).map(p => { const c = castOf(cast, p.name); return {words: joinTags(c?.tags || c?.look || '', p.tags || p.act || ''), negative: clean(c?.negative || '')}; }).filter(p => p.words);
   return {
     prompt: naiWeightsToSd(joinTags(style.front, shot.tags || shot.scene, ...people.map(p => p.words), style.back, extra)),
     negative: naiWeightsToSd(joinTags(style.negative, ...people.map(p => p.negative), negative)),
