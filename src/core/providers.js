@@ -241,7 +241,7 @@ export class Providers{
  }
  async speakCustomNow(request,signal){
   const key=this.customKey(request.config),audio=request.refFile?this.references.get(request.refFile):'';
-  if(request.refFile&&!audio)throw Error('参考音频读不出来了：在引擎 App「自己的接口」的音色里重新上传一段');
+  if(request.refFile&&!audio)throw Error('参考音频读不出来了：在「接口 → 自己的接口」的音色里重新上传一段');
   const uploaded=audio&&request.answer==='gradio'?await this.gradioUpload(request,audio,signal):'';
   // {{id}}: a line that got no answer last time goes again with the same one, so a service that keeps them
   // (Idempotency-Key) answers with what it made instead of making and charging it twice. An answered line gets a new one.
@@ -363,7 +363,7 @@ export class Providers{
  const init={method:'POST',headers:{...this.headers(request.engine),'Content-Type':'application/json',...request.headers},body:JSON.stringify(body)};return request.viaTavern?this.viaTavern(request.url,init,signal):this.fetch(request.url,init,signal);}
  /** Fish's own /v1/tts lets no web page call it: asked through the tavern's proxy, which must be switched on. */
  async viaTavern(url,init,signal){if(!this.proxy)throw Error(FISH_PROXY_NOTE);const r=await this.proxy(url,init,signal).catch(error=>{if(signal?.aborted)throw error;throw Error('连不上酒馆的转发。'+FISH_PROXY_NOTE);});
-  if(r.redirected||r.status===401&&/text\/html/i.test(r.headers?.get('content-type')||''))throw Object.assign(Error('酒馆转发返回了登录页面，可能是云酒馆登录失效或转发接口限制；这不是音色不存在。请先重新登录酒馆，仍失败时查看日志中的酒馆转发请求'),{code:'TAVERN_AUTH',status:r.status});
+  if(r.redirected||r.status===401&&/text\/html/i.test(r.headers?.get('content-type')||''))throw Object.assign(Error('酒馆转发返回了登录页面，可能是云酒馆登录失效或转发接口限制；这不是音色不存在。请先重新登录酒馆，仍失败就问酒馆的管理员'),{code:'TAVERN_AUTH',status:r.status});
   // TauriTavern is asked all the same: once it has a /proxy/ of its own, drama-3 works there without an update.
   const none=Object.assign(Error(tauriTavern()?FISH_TAURI_NOTE:FISH_PROXY_PAGE),{code:'TAVERN_PROXY'});
   if(!r.ok){const said=await r.clone().text().catch(()=>'');if(/CORS proxy is disabled/i.test(said))throw Error(FISH_PROXY_NOTE);if(tauriTavern()&&/Unsupported endpoint/i.test(said))throw none;}

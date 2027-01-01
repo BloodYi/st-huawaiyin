@@ -160,7 +160,7 @@ const AVOID_PHOTO = '2d, 2.5d, anime, illustration, digital painting, painterly,
 export function gptPrompt({prompt = '', negative = '', characters = [], refs = [], pgRefSubjectsOnly = false, style = '', fallbackStyle = ''} = {}) {
   if (refs.length === 1 && refs[0]?.storyStyle === true) {
     const target = plainTags(style);
-    if (!target) throw Error('当前画风缺少可用的正面描述，请先在绘图里选择画风。');
+    if (!target) throw Error('当前画风缺少可用的正面描述，请先在「画风」里选一个。');
     const scene = plainTags(prompt.startsWith(style) ? prompt.slice(style.length) : prompt);
     return [
       'Restyle the attached image as one finished image. Preserve the subjects, identities, clothing, poses, camera angle, framing and background layout unless explicitly changed in the scene description.',
@@ -693,9 +693,9 @@ export function fillWorkflow(text, values) {
 }
 export function comfyValues(c, {prompt, negative, width, height, seed}) {
   const used = workflowPlaceholders(c.workflow || defaultWorkflow(c));
-  if (!c.model && used.includes('model')) throw Error('还没有选 ComfyUI 的模型，请在绘画 App 的参数里选择');
-  if (!c.clip && used.includes('clip')) throw Error('这个模型要单独加载 CLIP（文本编码器），请在绘画 App 的参数里选择');
-  if (!c.vae && used.includes('vae')) throw Error('这个模型要单独加载 VAE，请在绘画 App 的参数里选择');
+  if (!c.model && used.includes('model')) throw Error('还没有选 ComfyUI 的模型，请到「接口 → ComfyUI」里选');
+  if (!c.clip && used.includes('clip')) throw Error('这个模型要单独加载 CLIP（文本编码器），请到「接口 → ComfyUI」里选');
+  if (!c.vae && used.includes('vae')) throw Error('这个模型要单独加载 VAE，请到「接口 → ComfyUI」里选');
   return {prompt, negative_prompt: negative, seed, steps: c.steps, scale: c.scale, width, height, sampler: c.sampler, scheduler: c.scheduler, model: c.model, loader: c.loader, clip: c.clip, clip_type: c.clipType, vae: c.vae, denoise: c.denoise ?? 1, clip_skip: -c.clipSkip};
 }
 
@@ -711,16 +711,33 @@ const COMFY_UNREACHABLE = /fetch failed|ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ETIM
 const comfyDown = url => `酒馆连不上 ComfyUI（${url}）：` + (/^https?:\/\/(127\.|localhost|\[::1\])/i.test(url)
   ? '127.0.0.1 指酒馆所在的设备。ComfyUI 在别的电脑上时，要填那台电脑的局域网地址（如 192.168.x.x），ComfyUI 加 --listen，防火墙放行这个端口。'
   : '请确认 ComfyUI 开着、加了 --listen、防火墙放行了这个端口；用酒馆所在的设备打开这个地址，能看到 ComfyUI 就是通的。');
+/** What the tavern or ComfyUI said, in a line. A workflow ComfyUI turns down names the node and the value it does not have. */
+function comfySaid(text) {
+  let j; try { j = JSON.parse(text); } catch { return {reason: String(text || '').replace(/\s+/g, ' ').trim().slice(0, 300)}; }
+  const nodes = Object.entries(j?.node_errors || {}).flatMap(([id, n]) => (n?.errors || []).map(e => `${n.class_type || '节点'} [${id}] ${e.details || e.message || ''}`.trim()));
+  const said = nodes.join('；') || j?.error?.message || (typeof j?.error === 'string' ? j.error : '') || j?.message || '';
+  return {reason: String(said).replace(/\s+/g, ' ').trim().slice(0, 300), refused: nodes.length > 0 || /^(prompt_|invalid_prompt|missing_node)/.test(j?.error?.type || '')};
+}
+/** response.text() turns whatever broke the stream into "Failed to fetch"; read piece by piece, the reason is kept. */
+async function readPieces(response) {
+  const reader = response.body?.getReader?.(); if (!reader) return response.text();
+  const decoder = new TextDecoder(), pieces = [];
+  for (;;) { const {done, value} = await reader.read(); if (done) return pieces.join('') + decoder.decode(); pieces.push(decoder.decode(value, {stream: true})); }
+}
 export async function comfyGenerate({fetch = globalThis.fetch, headers = {}, url, workflow, signal}) {
   const response = await tavern(fetch, headers, 'generate', {url, prompt: `{"prompt": ${workflow}}`}, signal);
-  const text = await response.text().catch(() => '');
-  if (!response.ok) {
+  // Luker answers 200 as soon as ComfyUI takes the job; a job that fails later breaks off the reading, with the reason in the error.
+  let text = '', broken = null;
+  try { text = await readPieces(response); } catch (error) { signal?.throwIfAborted(); if (error?.name === 'AbortError') throw error; broken = error; }
+  if (!response.ok || broken) {
     if (response.status === 404) throw Error('这个酒馆没有 ComfyUI 转发接口（/api/sd/comfy），请更新酒馆');
     if (response.status === 403) throw Error('酒馆拒绝了请求（403），请刷新酒馆页面再试');
-    const reason = text.replace(/\s+/g, ' ').trim().slice(0, 300);
-    // The tavern passes on only this much when ComfyUI turns a workflow down; the caller looks for what is missing.
+    const {reason, refused} = comfySaid(broken ? broken.message : text);
+    if (broken && (!reason || /^(Failed to fetch|network error|Load failed)$/i.test(reason))) throw Error('ComfyUI 中途断开了，没有拿到图片。看一眼 ComfyUI 的窗口里有没有报错');
+    // SillyTavern passes on only this much when ComfyUI turns a workflow down.
     if (/^ComfyUI returned an error\.?$/i.test(reason)) throw Object.assign(Error('ComfyUI 没接受这个工作流，多半是它那边没有某个模型或节点'), {refused: true, status: 0});
-    throw Object.assign(Error(COMFY_UNREACHABLE.test(reason) || !reason ? comfyDown(url) : 'ComfyUI 没画成：' + reason), {status: response.status === 429 ? 429 : 0});
+    if (refused) throw Object.assign(Error('ComfyUI 没接受这个工作流：' + reason), {refused: true, status: 0});
+    throw Object.assign(Error(COMFY_UNREACHABLE.test(reason) || !reason ? comfyDown(url) : 'ComfyUI 没画成：' + reason.replace(/^ComfyUI generation (failed|did not succeed)\.\s*/i, '')), {status: response.status === 429 ? 429 : 0});
   }
   let data; try { data = JSON.parse(text); } catch { throw Error('ComfyUI 返回的内容不是图片'); }
   if (!data?.data) throw Error('ComfyUI 没有返回图片（工作流里要有保存图片的节点）');

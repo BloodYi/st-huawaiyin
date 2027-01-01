@@ -93,7 +93,7 @@ export function tavernTextRequest(request){
 export const answerRoom = (asked, own) => Math.max(Number(asked) || 0, Number(own) || 0) || undefined;
 
 export function chatBody(text, prompt, responseLength) {
-  if (!text.model) throw Error('请先在「引擎 → 文字模型」里填写模型名');
+  if (!text.model) throw Error('请先在「接口 → 提示词模型」里填写模型名');
   // 关掉思考: the switches the providers that think by default read (硅基流动 and 通义: enable_thinking; 智谱, 火山方舟: thinking).
   const quiet = text.thinking === 'off' ? {enable_thinking: false, thinking: {type: 'disabled'}} : {};
   return {model: text.model, messages: asMessages(prompt), temperature: text.temperature, max_tokens: answerRoom(responseLength, text.maxTokens), ...quiet, stream: false};
@@ -334,10 +334,10 @@ export async function tavernProfileRequest({context, text, prompt, responseLengt
   const svc = context?.ConnectionManagerRequestService;
   if (!svc?.sendRequest) throw Error('文字模型：当前酒馆版本不支持连接配置（Connection Manager），请更新酒馆或改用「填写接口地址」');
   const id = profileId(text?.profile);
-  if (!id) throw Error('请先在「引擎 → 文字模型」里选择一个酒馆连接配置');
+  if (!id) throw Error('请先在「接口 → 提示词模型」里选择一个酒馆连接配置');
   let profile = null;
   try { profile = svc.getProfile?.(id) || svc.getSupportedProfiles?.()?.find(p => p.id === id) || null; } catch { profile = null; }
-  if (!profile) throw Error('文字模型：找不到所选的酒馆连接配置，可能已在酒馆里删除，请到「引擎 → 文字模型」重新选择');
+  if (!profile) throw Error('文字模型：找不到所选的酒馆连接配置，可能已在酒馆里删除，请到「接口 → 提示词模型」重新选择');
   const messages = asMessages(prompt);
   const maxTokens = answerRoom(responseLength, text.maxTokens) || 1200;
   const quiet = text.thinking === 'off' ? {enable_thinking: false, thinking: {type: 'disabled'}} : {};

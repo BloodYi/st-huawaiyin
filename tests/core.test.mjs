@@ -64,3 +64,15 @@ test('内置画风：名字不重、都有测试记录和样图', () => {
   for (const s of all.filter(s => !/none$/.test(s.id))) { const rows = Object.values(check.styles[s.id] || {}).filter(Array.isArray).flat(); assert.ok(rows.length >= 2, s.id); assert.ok(rows.filter(r => r.exact).length * 2 >= rows.length, s.id + ' 认准的不到一半'); for (const k of ['rain', 'sword']) assert.ok(fs.existsSync(new URL(`../assets/styles/${s.id}-${k}.webp`, import.meta.url))); }
 });
 test('打包的是最新源码版本', () => { const {version} = JSON.parse(fs.readFileSync(new URL('../manifest.json', import.meta.url))); assert.ok(fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8').startsWith(`/* 画外音 ${version} `)); });
+
+test('ComfyUI：两种酒馆的失败都说得出原因', async () => {
+  const {comfyGenerate} = await import('../src/core/image-engines.js');
+  const run = answer => comfyGenerate({fetch: async () => answer, url: 'http://10.0.0.2:8188', workflow: '{}'}).then(() => '', e => e.message);
+  const broken = message => new Response(new ReadableStream({start(c) { c.error(Error(message)); }}), {status: 200});
+  const rejected = JSON.stringify({error: {type: 'prompt_outputs_failed_validation', message: 'Prompt outputs failed validation'}, node_errors: {4: {class_type: 'CheckpointLoaderSimple', errors: [{message: 'Value not in list', details: "ckpt_name: 'a' not in ['b']"}]}}});
+  assert.match(await run(new Response('ComfyUI returned an error.', {status: 500})), /没接受这个工作流/);
+  assert.equal(await run(new Response(rejected, {status: 400})), "ComfyUI 没接受这个工作流：CheckpointLoaderSimple [4] ckpt_name: 'a' not in ['b']");
+  assert.equal(await run(broken('ComfyUI generation failed.\n\nKSampler [3] OutOfMemoryError: CUDA out of memory.')), 'ComfyUI 没画成：KSampler [3] OutOfMemoryError: CUDA out of memory.');
+  assert.match(await run(broken('Failed to fetch')), /中途断开/);
+  assert.match(await run(new Response('{"error":{"message":"connect ECONNREFUSED 10.0.0.2:8188"}}', {status: 502})), /酒馆连不上 ComfyUI/);
+});

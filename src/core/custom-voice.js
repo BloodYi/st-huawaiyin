@@ -52,10 +52,10 @@ export const CUSTOM_TEMPLATES = Object.freeze([
     fill: base => format('GPT-SoVITS（旧版 api.py）', base + '/', {before: `${base}/set_model?gpt_model_path={{model1}}&sovits_model_path={{model2}}`,
       body: tidy({refer_wav_path: '{{voice}}', prompt_text: '{{ref_text}}', prompt_language: '{{ref_lang}}', text: '{{text}}', text_language: '{{lang}}'})})},
   {id: 'gsvi', name: 'GSVI（GPT-SoVITS-Inference）', short: 'GSVI', port: 5000, example: 'http://127.0.0.1:5000', paths: ['/character_list'], probe: '/character_list',
-    note: '默认端口 5000。音色就是它「character_list」里的角色，角色 App 里能直接选。',
+    note: '默认端口 5000。音色就是它「character_list」里的角色，给角色选音色时能直接选。',
     fill: base => format('GSVI', `${base}/tts?character={{voice}}&text={{text}}&text_language={{lang}}&format=wav&stream=false`, {method: 'GET', listUrl: base + '/character_list'})},
   {id: 'fish', name: 'Fish Speech（本地）', short: 'Fish Speech', port: 8080, example: 'http://127.0.0.1:8080', paths: ['/v1/references/list'], probe: '/v1/references/list?format=json',
-    note: '运行 tools/api_server.py（默认端口 8080）。音色是服务里存好的参考（reference_id），角色 App 里能直接选。想直接上传参考音频，用「Fish Speech · 上传」。',
+    note: '运行 tools/api_server.py（默认端口 8080）。音色是服务里存好的参考（reference_id），给角色选音色时能直接选。想直接上传参考音频，用「Fish Speech · 上传」。',
     fill: base => format('Fish Speech', base + '/v1/tts', {body: tidy({text: '{{text}}', reference_id: '{{voice}}', format: 'wav', normalize: true, streaming: false}), listUrl: base + '/v1/references/list?format=json', listPath: 'reference_ids'})},
   {id: 'fish-upload', name: 'Fish Speech · 上传参考音频', short: 'Fish Speech · 上传', port: 8080, example: 'http://127.0.0.1:8080',
     note: '不用在服务里存参考：在「音色」里上传一段参考音频，写上它说了什么。',
@@ -72,32 +72,32 @@ export const CUSTOM_TEMPLATES = Object.freeze([
   {id: 'indextts', name: 'IndexTTS（网页界面）', short: 'IndexTTS', port: 7860, example: 'http://127.0.0.1:7860', detect: true,
     note: '运行 webui.py（默认端口 7860），填它的网页地址就行，插件会读它的界面。在「音色」里上传一段参考音频。'},
   {id: 'index-vllm', name: 'IndexTTS-vLLM', short: 'IndexTTS-vLLM', port: 6006, example: 'http://127.0.0.1:6006', paths: ['/tts_url'],
-    note: '运行 api_server.py（默认端口 6006）。音色是它 assets/speaker.json 里的角色，角色 App 里能直接选。',
+    note: '运行 api_server.py（默认端口 6006）。音色是它 assets/speaker.json 里的角色，给角色选音色时能直接选。',
     fill: base => format('IndexTTS-vLLM', base + '/tts', {body: tidy({text: '{{text}}', character: '{{voice}}'}), listUrl: base + '/audio/voices'})},
   {id: 'chattts-ui', name: 'ChatTTS-ui', short: 'ChatTTS-ui', port: 9966, example: 'http://127.0.0.1:9966',
     note: '默认端口 9966。音色填数字种子（比如 2222）或存好的音色文件名。它不带跨域许可，要开酒馆转发。',
     fill: base => format('ChatTTS-ui', `${base}/tts?text={{text}}&voice={{voice}}&wav=1`, {method: 'GET'})},
   {id: 'kokoro', name: 'Kokoro-FastAPI', short: 'Kokoro', port: 8880, example: 'http://127.0.0.1:8880',
-    note: '默认端口 8880。音色从角色 App 直接选（中文音色是 zf_、zm_ 开头的）。',
+    note: '默认端口 8880。给角色选音色时能直接选（中文音色是 zf_、zm_ 开头的）。',
     fill: base => format('Kokoro-FastAPI', base + '/v1/audio/speech', {body: tidy({model: 'kokoro', input: '{{text}}', voice: '{{voice}}', response_format: 'mp3', stream: false}), listUrl: base + '/v1/audio/voices', listPath: 'voices'})},
   {id: 'edge-tts', name: 'openai-edge-tts', short: 'Edge TTS', port: 5050, example: 'http://127.0.0.1:5050',
     note: '默认端口 5050，密钥是启动时设的 API_KEY。音色填 zh-CN-XiaoxiaoNeural 这样的名字。它不带跨域许可，要开酒馆转发。',
     fill: base => format('openai-edge-tts', base + '/v1/audio/speech', {body: tidy({input: '{{text}}', voice: '{{voice}}', response_format: 'mp3', speed: 1}), listUrl: base + '/v1/audio/voices', listPath: 'voices'})},
   {id: 'xtts', name: 'XTTS（xtts-api-server）', short: 'XTTS', port: 8020, example: 'http://127.0.0.1:8020', paths: ['/tts_to_audio/'],
-    note: '默认端口 8020。音色是它 speakers 文件夹里的声音，角色 App 里能直接选。',
+    note: '默认端口 8020。音色是它 speakers 文件夹里的声音，给角色选音色时能直接选。',
     fill: base => format('XTTS', base + '/tts_to_audio/', {langMap: 'zh=zh-cn', body: tidy({text: '{{text}}', speaker_wav: '{{voice}}', language: '{{lang}}'}), listUrl: base + '/speakers'})},
   {id: 'alltalk', name: 'AllTalk', short: 'AllTalk', port: 7851, example: 'http://127.0.0.1:7851', paths: ['/api/tts-generate'], probe: '/api/voices',
-    note: '默认端口 7851。音色从角色 App 直接选。',
+    note: '默认端口 7851。给角色选音色时能直接选。',
     fill: base => format('AllTalk', base + '/api/tts-generate', {bodyType: 'form', langMap: 'zh=zh-cn', listUrl: base + '/api/voices', listPath: 'voices',
       body: tidy({text_input: '{{text}}', text_filtering: 'standard', character_voice_gen: '{{voice}}', narrator_enabled: 'false', narrator_voice_gen: '', text_not_inside: 'character', language: '{{lang}}', output_file_name: 'st_output', output_file_timestamp: 'true', autoplay: 'false', autoplay_volume: '0.8'})})},
   {id: 'vits-simple', name: 'vits-simple-api', short: 'vits-simple-api', port: 23456, example: 'http://127.0.0.1:23456', paths: ['/voice/speakers'], probe: '/voice/speakers',
-    note: '默认端口 23456。音色是角色的数字 ID，角色 App 里能直接选。',
+    note: '默认端口 23456。音色是角色的数字 ID，给角色选音色时能直接选。',
     fill: base => format('vits-simple-api', `${base}/voice/vits?text={{text}}&id={{voice}}&lang={{lang}}&format=wav`, {method: 'GET', listUrl: base + '/voice/speakers', listPath: 'VITS'})},
   {id: 'style-bert-vits2', name: 'Style-Bert-VITS2', short: 'Style-Bert-VITS2', port: 5000, example: 'http://127.0.0.1:5000', paths: ['/models/info'],
-    note: '运行 server_fastapi.py。音色是模型里说话人的名字，角色 App 里能直接选。',
+    note: '运行 server_fastapi.py。音色是模型里说话人的名字，给角色选音色时能直接选。',
     fill: base => format('Style-Bert-VITS2', `${base}/voice?text={{text}}&speaker_name={{voice}}&language={{lang}}`, {method: 'GET', langMap: 'zh=ZH\nja=JP\nen=EN', listUrl: base + '/models/info'})},
   {id: 'chatterbox', name: 'Chatterbox-TTS-Server', short: 'Chatterbox', port: 8004, example: 'http://127.0.0.1:8004', paths: ['/get_predefined_voices'],
-    note: '默认端口 8004。音色是它声音文件夹里的文件名，角色 App 里能直接选。',
+    note: '默认端口 8004。音色是它声音文件夹里的文件名，给角色选音色时能直接选。',
     fill: base => format('Chatterbox', base + '/v1/audio/speech', {body: tidy({model: 'chatterbox', input: '{{text}}', voice: '{{voice}}', response_format: 'wav'}), listUrl: base + '/v1/audio/voices', listPath: 'voices'})},
   {id: 'gradio', name: '其他网页界面（Gradio）', short: '其他网页界面', port: 7860, example: 'http://127.0.0.1:7860', detect: true,
     note: 'F5-TTS 这类只有网页界面的服务：填网页地址，插件会读它的界面，认出哪个框放台词、哪个放参考音频。认不全的到高级设置里补。'},
@@ -142,7 +142,7 @@ const fill = (template, values, as) => String(template || '').replace(SLOT, (m, 
 /** The request for a line (the key is put in only when it is sent, so it never reaches the cache key or the preview). */
 export function buildCustomRequest(c, route, line) {
   const p = c.params, url = String(p.url || '').trim();
-  if (!proxyAddress(url) && !/^https?:\/\/[^\s/]+/i.test(url)) throw Error('自己的接口：先在引擎 App 里填好接口地址（http:// 或 https:// 开头）');
+  if (!proxyAddress(url) && !/^https?:\/\/[^\s/]+/i.test(url)) throw Error('自己的接口：先在「接口」里填好接口地址（http:// 或 https:// 开头）');
   const values = customValues(c, route, line), method = p.method === 'GET' ? 'GET' : 'POST', template = url + (method === 'POST' ? p.body : '');
   if (/\{\{\s*voice\s*\}\}/.test(template) && !values.voice) throw Error('请先选择角色音色');
   if (customSlots(p).has('model') && !values.model) throw Error('请先填写接口默认模型，或给角色选择模型');
@@ -153,7 +153,7 @@ export function buildCustomRequest(c, route, line) {
     const name = String(route.voice || '').trim();
     if (!name) throw Error('请先选择角色音色');
     refFile = String((p.voices || []).find(r => String(r.name || '').trim() === name)?.ref_file || '');
-    if (!refFile) throw Error(`这个接口要参考音频：在引擎 App「自己的接口」的音色里，给「${name}」上传一段`);
+    if (!refFile) throw Error(`这个接口要参考音频：在「接口 → 自己的接口」的音色里，给「${name}」上传一段`);
   }
   let body;
   if (method === 'POST' && String(p.body || '').trim()) {
