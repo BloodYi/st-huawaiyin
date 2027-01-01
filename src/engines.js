@@ -1,9 +1,10 @@
 // 五个出图入口：Banana（Gemini 原生）、GPT（Images API）、NovelAI、ComfyUI、SD WebUI；前两个也能走「聊天里出图」的中转。
 import {gptGenerate, gptBase, gptSize, OPENAI_BASE, comfyGenerate, comfyCatalog, comfyValues, fillWorkflow, defaultWorkflow, comfyUrl, workflowPlaceholders} from './core/image-engines.js';
+import {isPG} from './core/pg-banana.js';
 import {keepOneOutput} from './core/comfy-graph.js';
 import {NovelAIClient, buildImageRequest, guardParams, relayUrl, isV5, isFree} from './core/novelai.js';
 import {redactSecrets} from './core/secrets.js';
-import {composeProse, composeNai, composeSd, aspectOf} from './compose.js';
+import {composeProse, composeNai, composeSd, aspectOf, planRefs} from './compose.js';
 import {base64ToBlob, headers, reach, tavernFetch} from './tavern.js';
 
 const GOOGLE = /(^|\.)googleapis\.com$/i;
@@ -58,16 +59,17 @@ function resolvedBase(engine, conn) {
 }
 async function viaChat({engine, who, conn, key, prompt, refs, aspect, signal}) {
   const base = resolvedBase(engine, conn);
-  const content = [{type: 'text', text: `${prompt}\nASPECT RATIO: ${RATIO[aspect]}.`}, ...refs.map(r => ({type: 'image_url', image_url: {url: `data:${r.type};base64,${r.image}`}}))];
+  const sentPrompt = `${prompt}\nASPECT RATIO: ${RATIO[aspect]}.`;
+  const content = [{type: 'text', text: sentPrompt}, ...refs.map(r => ({type: 'image_url', image_url: {url: `data:${r.type};base64,${r.image}`}}))];
   const r = await reach(base + '/chat/completions', {method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + key}, body: JSON.stringify({model: conn.model, stream: false, modalities: ['text', 'image'], messages: [{role: 'user', content}]}), signal});
   if (!r.ok) throw fail(who, r.status, await failText(r, key));
   const {url, text} = findChatImage(await r.json());
   if (!url) throw Error(`${who} 没有返回图片${text ? '，它说：' + words(text, key) : ''}`);
   const data = /^data:(image\/[\w.+-]+);base64,(.+)$/s.exec(url);
-  if (data) return base64ToBlob(data[2], data[1]);
+  if (data) return {blob: base64ToBlob(data[2], data[1]), prompt: sentPrompt};
   if (!/^https?:\/\//i.test(url)) throw Error(`${who} 返回的图片地址不受支持`);
   const pic = await reach(url, {signal, timeout: 60000}); if (!pic.ok) throw Error(`${who} 给的图片链接打不开（${pic.status}）`);
-  return pic.blob();
+  return {blob: await pic.blob(), prompt: sentPrompt};
 }
 
 const naiProxyHosts = new Set();
@@ -92,10 +94,22 @@ export function workflowCheck(workflowText) {
 const flip = ([w, h], aspect) => aspect === 'landscape' ? [Math.max(w, h), Math.min(w, h)] : aspect === 'square' ? [1024, 1024] : [Math.min(w, h), Math.max(w, h)];
 const SQUARE = ([w, h]) => { const n = Math.round(Math.sqrt(w * h) / 64) * 64; return [n, n]; };
 
+const inferRefAspect = (refs = []) => {
+  const lead = refs.find(r => r?.kind === 'ref' && r.role === 'edit' && r.w > 0 && r.h > 0)
+    || refs.find(r => r?.kind === 'ref' && r.role === 'compose' && r.w > 0 && r.h > 0);
+  if (!lead) return '';
+  return lead.w > lead.h * 1.15 ? 'landscape' : lead.h > lead.w * 1.15 ? 'portrait' : 'square';
+};
+
 /** 拼好这次要发出去的东西，界面上「看看发了什么」也用它。 */
-export function prepare({engine, conn, shot, style, cast, refs = [], aspect, extra = {}}) {
-  const shape = aspectOf(shot, aspect);
-  if (engine === 'gpt' || engine === 'banana') return {aspect: shape, prompt: composeProse({shot, style, cast, refs, extra: extra.prompt || ''}), negative: ''};
+export function prepare({engine, conn, shot, style, cast, refs, aspect, extra = {}}) {
+  const effectiveRefs = refs !== undefined ? refs : (engine === 'gpt' || engine === 'banana') ? planRefs(shot, cast) : [];
+  const shape = aspectOf(shot, aspect, inferRefAspect(effectiveRefs) || 'portrait');
+  if (engine === 'gpt' || engine === 'banana') {
+    const basePrompt = composeProse({shot, style, cast, refs: effectiveRefs, extra: extra.prompt || ''});
+    const prompt = conn?.via === 'chat' ? `${basePrompt}\nASPECT RATIO: ${RATIO[shape]}.` : basePrompt;
+    return {aspect: shape, prompt, basePrompt, negative: '', refs: effectiveRefs};
+  }
   if (engine === 'nai') {
     const w = composeNai({shot, style, cast, artist: conn.artist, extra: extra.prompt || '', negative: extra.negative || ''}), [width, height] = flip(conn.portrait, shape);
     let params = {model: conn.model, width, height, steps: conn.steps, sampler: conn.sampler, schedule: conn.schedule, variety: conn.variety, seed: conn.seed, scale: style.scale ?? 5, cfgRescale: style.cfgRescale ?? 0, quality: style.quality || 'none', ucPreset: style.uc || 'none'};
@@ -105,15 +119,16 @@ export function prepare({engine, conn, shot, style, cast, refs = [], aspect, ext
   return {aspect: shape, ...composeSd({shot, style, cast, extra: extra.prompt || '', negative: extra.negative || ''})};
 }
 
-/** refs: [{name, image(base64), type}]。返回 {blob, prompt, negative, seed}。 */
+/** refs: [{kind, name?, role?, note?, image(base64), type}]。返回 {blob, prompt, negative, seed}。 */
 export async function draw(job) {
-  const {engine, conn, key, signal, refs = []} = job, made = prepare(job), {aspect, prompt, negative} = made;
+  const {engine, conn, key, signal, refs = []} = job, made = prepare({...job, refs}), {aspect, prompt, basePrompt, negative} = made;
   if (engine === 'gpt' || engine === 'banana') {
     if (!key) throw Error(`还没有填 ${engine === 'gpt' ? 'GPT' : 'Banana'} 的 API Key，请到「接口」里填`);
-    if (conn.via === 'chat') return {blob: await viaChat({engine, who: engine === 'gpt' ? 'GPT' : 'Banana', conn, key, prompt, refs, aspect, signal}), prompt};
+    if (conn.via === 'chat') return await viaChat({engine, who: engine === 'gpt' ? 'GPT' : 'Banana', conn, key, prompt: basePrompt, refs, aspect, signal});
     if (engine === 'banana' && conn.via === 'gemini') return {blob: await viaGemini({conn, key, prompt, refs, aspect, signal}), prompt};
     const settings = {url: resolvedBase(engine, conn), model: conn.model, quality: conn.quality || 'auto'};
-    return {blob: await gptGenerate({fetch: reach, settings, key, prompt, size: gptSize(conn.model, aspect), refs, signal}), prompt};
+    const fetcher = isPG(conn.model) ? (u, init = {}) => reach(u, {...init, noProxyFallback: true}) : reach;
+    return {blob: await gptGenerate({fetch: fetcher, settings, key, prompt, size: gptSize(conn.model, aspect), refs, signal}), prompt};
   }
   if (engine === 'nai') {
     if (!key) throw Error('还没有填 NovelAI 的密钥，请到「接口」里填');

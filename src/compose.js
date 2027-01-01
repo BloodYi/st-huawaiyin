@@ -3,6 +3,8 @@
 // shot：{title, aspect, scene, tags, people: [{name, act, tags, at}]}
 // cast：角色固定外貌 [{name, aliases, look, tags, negative, ref}]，出场时由插件带进去，不靠模型记。
 
+import {isSafeAssetUrl, MAX_SHOT_REFS, normalizeRefs} from './settings.js';
+
 const clean = s => String(s ?? '').replace(/\s+/g, ' ').trim();
 const sentence = s => { const t = clean(s).replace(/[,，;；]+$/, ''); return t && !/[.!?。！？]$/.test(t) ? t + '.' : t; };
 const joinTags = (...parts) => parts.map(p => clean(p).replace(/^[,，\s]+|[,，\s]+$/g, '')).filter(Boolean).join(', ');
@@ -12,31 +14,91 @@ export function castOf(cast = [], name) {
   return cast.find(c => same(c.name, name)) || cast.find(c => (c.aliases || []).some(a => same(a, name))) || null;
 }
 
+/** 统一规划要附带的参考图顺序：角色参考图（最多 4 张）在前，通用垫图/图生图参考（最多 4 张）在后。 */
+export function planRefs(shot = {}, cast = []) {
+  const out = [], seenCast = new Set();
+  for (const p of shot?.people || []) {
+    const c = castOf(cast, p.name);
+    if (!c?.ref || !c.useRef || seenCast.has(c.name) || out.length >= 4) continue;
+    if (!isSafeAssetUrl(c.ref, {allowExternal: false}) || /^\/(?:api|proxy)\//i.test(String(c.ref).trim())) continue;
+    seenCast.add(c.name);
+    out.push({kind: 'cast', name: c.name, path: c.ref});
+  }
+  let extra = 0;
+  for (const r of normalizeRefs(shot?.refs)) {
+    if (extra >= MAX_SHOT_REFS) break;
+    extra++;
+    out.push({kind: 'ref', path: r.path, role: r.role, note: r.note});
+  }
+  return out;
+}
+
 const WHERE = {left: 'on the left', right: 'on the right', center: 'in the centre', front: 'in the foreground', back: 'in the background'};
 
 /** 读句子的模型（GPT、Banana、聊天式出图）。画风放最前：放在后面会被画面描述里的词带跑。 */
 export function composeProse({shot, style = {}, cast = [], refs = [], extra = ''}) {
   const out = [];
-  if (clean(style.look)) {
-    out.push(`ART STYLE (this decides how everything is rendered): ${sentence(style.look)}`);
-    if (clean(style.avoid)) out.push(`The result must not look like: ${sentence(style.avoid)}`);
+  const genRefs = refs.map((r, i) => ({r, num: i + 1})).filter(({r}) => r && r.kind === 'ref').map(({r, num}) => ({num, role: r.role || 'general', note: clean(r.note)}));
+  const styleRefs = genRefs.filter(r => r.role === 'style');
+  const hasStyleRef = styleRefs.length > 0;
+  const hasEditRef = genRefs.some(r => r.role === 'edit');
+  const styleNums = styleRefs.map(r => `image ${r.num}`).join(' and ');
+  const styleLook = clean(style.look), styleAvoid = clean(style.avoid);
+  if (hasStyleRef) {
+    out.push(`ART STYLE (this decides how everything is rendered): Match the art medium, brushwork, linework, shading, color palette, and lighting style of ${styleNums}.`);
+  } else if (styleLook) {
+    out.push(`ART STYLE (this decides how everything is rendered): ${sentence(styleLook)}`);
+    if (styleAvoid) out.push(`The result must not look like: ${sentence(styleAvoid)}`);
+  }
+  if (genRefs.length) {
+    out.push('REFERENCE IMAGES (follow each attached image strictly by its 1-based number):');
+    for (const r of genRefs) {
+      let desc;
+      if (r.role === 'edit') {
+        desc = hasStyleRef
+          ? `base image to edit — preserve its subjects, composition, and background except for the changes requested in EDIT INSTRUCTIONS / SCENE, re-rendered in the art style of ${styleNums}`
+          : styleLook
+            ? 'base image to edit — preserve its subjects, composition, and background except for the changes requested in EDIT INSTRUCTIONS / SCENE, rendered in the ART STYLE above'
+            : 'base image to edit — keep its original art style, lighting, subjects, composition, and background unchanged except for the specific changes requested in EDIT INSTRUCTIONS / SCENE';
+      } else if (r.role === 'compose') {
+        desc = 'composition and pose reference — follow its framing, camera angle, spatial layout, and character poses while rendering the scene and subjects described below';
+      } else if (r.role === 'style') {
+        desc = 'art style and palette reference — adopt its rendering medium, linework, brushwork, shading, color palette, and lighting without copying unrelated subjects or layout';
+      } else {
+        desc = 'general visual reference — incorporate matching visual details and visual direction from this image as guided below';
+      }
+      if (r.note) desc += `; user note: ${r.note}`;
+      out.push(`- Image ${r.num} (${r.role}): ${sentence(desc)}`);
+    }
   }
   const people = (shot.people || []).filter(p => clean(p.name) || clean(p.act));
-  out.push(`SCENE: ${sentence(shot.scene || shot.tags || shot.title)}`);
+  out.push(`${hasEditRef ? 'EDIT INSTRUCTIONS / SCENE' : 'SCENE'}: ${sentence(shot.scene || shot.tags || shot.title)}`);
   if (people.length) {
     out.push(`PEOPLE (exactly ${people.length} ${people.length === 1 ? 'person' : 'people'} unless the scene names a crowd):`);
     people.forEach((p, i) => {
-      const c = castOf(cast, p.name), ref = refs.findIndex(r => c && r.name === c.name);
+      const c = castOf(cast, p.name), ref = refs.findIndex(r => c && r && r.kind !== 'ref' && r.name === c.name);
       const look = clean(c?.look || c?.tags || ''), bits = [];
       if (look) bits.push(`appearance: ${look}`);
       if (clean(p.act)) bits.push(`in this picture: ${clean(p.act)}`);
       if (WHERE[p.at]) bits.push(`placed ${WHERE[p.at]}`);
-      if (ref >= 0) bits.push(`image ${ref + 1} shows this person: keep the same face, hair and eye colour, but redraw them in the art style above, not in the style of that image`);
+      if (ref >= 0) {
+        const keep = hasEditRef
+          ? 'keep this person\'s facial identity, hair, and eye colour unless EDIT INSTRUCTIONS / SCENE explicitly requests changing them'
+          : 'keep the same face, hair and eye colour';
+        bits.push(hasStyleRef || styleLook
+          ? `image ${ref + 1} shows this person: ${keep}, but redraw them in the art style above, not in the style of that image`
+          : `image ${ref + 1} shows this person: ${keep}`);
+      }
       out.push(`- Person ${i + 1}${clean(c?.name || p.name) ? ` (${clean(c?.name || p.name)})` : ''}: ${bits.join('; ')}.`);
     });
   }
-  const rules = ['One single finished picture that fills the whole frame', 'no captions, lettering, signatures, watermarks, borders or interface elements'];
-  if (style.id === 'chibi2d' || style.id === 'manga' || style.id === 'comic') rules[0] = 'One single picture, not a page of several panels';
+  const rules = [
+    'One single finished picture that fills the whole frame',
+    hasEditRef
+      ? 'no unwanted watermarks, signatures, borders, or interface elements (only add or modify text if explicitly requested in EDIT INSTRUCTIONS / SCENE)'
+      : 'no captions, lettering, signatures, watermarks, borders or interface elements',
+  ];
+  if (!hasStyleRef && (style.id === 'chibi2d' || style.id === 'manga' || style.id === 'comic')) rules[0] = 'One single picture, not a page of several panels';
   out.push(`RULES: ${rules.join('; ')}.`);
   if (clean(extra)) out.push(sentence(extra));
   return out.join('\n');
@@ -77,4 +139,4 @@ export function composeSd({shot, style = {}, cast = [], extra = '', negative = '
 }
 
 export const ASPECTS = {portrait: '竖图', landscape: '横图', square: '方图'};
-export const aspectOf = (shot, wanted = 'auto') => ASPECTS[wanted] ? wanted : ASPECTS[shot?.aspect] ? shot.aspect : 'portrait';
+export const aspectOf = (shot, wanted = 'auto', fallback = 'portrait') => ASPECTS[wanted] ? wanted : ASPECTS[shot?.aspect] ? shot.aspect : ASPECTS[fallback] ? fallback : 'portrait';

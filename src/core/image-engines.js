@@ -242,11 +242,13 @@ export function gptPrompt({prompt = '', negative = '', characters = [], refs = [
 const GPT_NO_REFERENCE = '提示词引用了参考图，但这次没有可用的图片。请补上参考图，或把场景、画风和角色外貌写成可以直接生图的文字。';
 // Match instructions that depend on a supplied image. A picture of a reference sheet is a valid text-only prompt.
 function needsGptReference(prompt) {
-  const cleaned = String(prompt || '').replace(/\b(?:character\s+)?reference\s+sheets?\b/gi, '');
+  const cleaned = String(prompt || '')
+    .replace(/\b(?:character\s+)?reference\s+sheets?\b/gi, '')
+    .replace(/\b(?:no|without|not\s+need(?:ing)?)\s+(?:an?\s+)?(?:attached|uploaded|provided|input|supplied|reference)\s+(?:reference\s+)?(?:image|photo|picture)s?\b/gi, '');
   return /\b(?:attached|uploaded|provided|input|supplied)\s+(?:reference\s+)?(?:image|photo|picture)s?\b/i.test(cleaned)
-    || /\b(?:use|follow|match|matching|keep|preserve|preserving|refer(?:ring)?\s+to|see|based\s+on|as\s+in|like|from|shown\s+in|consistent\s+with|same\s+(?:as|face\s+as|look\s+as|character\s+as))\s+(?:(?:the|an?|this|that)\s+)?(?:reference\s+(?:image|photo|picture)s?|reference\b|(?:image|photo|picture)\s*#?\d+)\b/i.test(cleaned)
+    || /\b(?:edit|modify|restyle|use|follow|match|matching|keep|preserve|preserving|refer(?:ring)?\s+to|see|based\s+on|as\s+in|like|from|shown\s+in|consistent\s+with|same\s+(?:as|face\s+as|look\s+as|character\s+as))\s+(?:(?:the|an?|this|that)\s+)?(?:reference\s+(?:image|photo|picture)s?|reference\b|(?:image|photo|picture)\s*#?\d+)\b/i.test(cleaned)
     || /\bthe\s+reference\s+(?:image|photo|picture)s?\b/i.test(cleaned)
-    || /(?:照着|参照|参考|沿用|保持|按(?:照)?|根据|使用|比照|见|以)\s*(?:上面(?:的)?|你上传的|上传的|附上的|提供的|原)?\s*(?:参考图|附图|上传图片|图\s*[1-9])|(?:参考图|附图|上传的图)(?:中|里)(?:的)?/.test(cleaned);
+    || /(?:照着|参照|参考|沿用|保持|按(?:照)?|根据|使用|比照|见|以|把)\s*(?:上面(?:的)?|你上传的|上传的|附上的|提供的|原|底)?\s*(?:参考图|附图|上传图片|原图|底图|图\s*[1-9])|(?:参考图|附图|上传的图|原图|底图)(?:中|里)(?:的)?/.test(cleaned);
 }
 
 /** Readable GPT error; status kept so the queue can retry a 429. */

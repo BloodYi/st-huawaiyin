@@ -1,5 +1,6 @@
 // 和酒馆打交道的地方都在这里：上下文、存图、转发。
 import {proxyAddress, withProxyHeaders} from './core/proxy-url.js';
+import {isSafeRefPath} from './settings.js';
 
 export const ctx = () => globalThis.SillyTavern?.getContext?.();
 export const headers = () => ctx()?.getRequestHeaders?.() || {'Content-Type': 'application/json'};
@@ -31,11 +32,23 @@ export async function imageDimensions(blob) {
   try { const img = await bitmap(blob); return [img.naturalWidth || 0, img.naturalHeight || 0]; } catch { return [0, 0]; }
 }
 export async function shrink(blob, {max = 0, type = 'image/webp', quality = .92} = {}) {
-  const img = await bitmap(blob), k = max && Math.max(img.naturalWidth, img.naturalHeight) > max ? max / Math.max(img.naturalWidth, img.naturalHeight) : 1;
-  const c = document.createElement('canvas'); c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
-  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  const kind = await imageKind(blob);
+  if (!kind) throw Error('文件不是有效的图片');
+  if (typeof Image !== 'function' || typeof document === 'undefined') return blob;
+  const img = await bitmap(blob);
+  if (!(img.naturalWidth > 0 && img.naturalHeight > 0)) throw Error('图片尺寸无效');
+  if (img.naturalWidth * img.naturalHeight > 64_000_000) throw Error('图片像素过高，请缩小后再试');
+  const k = max && Math.max(img.naturalWidth, img.naturalHeight) > max ? max / Math.max(img.naturalWidth, img.naturalHeight) : 1;
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(img.naturalWidth * k));
+  c.height = Math.max(1, Math.round(img.naturalHeight * k));
+  const g = c.getContext('2d');
+  if (!g) throw Error('浏览器无法处理图片画布');
+  if (type === 'image/jpeg') { g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); }
+  g.drawImage(img, 0, 0, c.width, c.height);
   const out = await new Promise(r => c.toBlob(r, type, quality));
-  return out || blob;
+  if (!out) throw Error('图片压缩编码失败');
+  return out;
 }
 /** 存进酒馆的 user/images/<文件夹>，返回能直接用的地址。换设备打开聊天也看得到。 */
 export async function saveImage(blob, {folder = 'huawaiyin', name, webp = true, signal} = {}) {
@@ -63,14 +76,20 @@ export async function saveImage(blob, {folder = 'huawaiyin', name, webp = true, 
     throw Error('图片画好了，但连不上酒馆上传接口');
   }
   if (!r.ok) throw Error(`图片画好了，但存不进酒馆（${r.status}）：${(await r.text().catch(() => '')).slice(0, 120)}`);
-  const path = (await r.json()).path;
-  return path.startsWith('/') ? path : '/' + path;
+  const rawPath = String((await r.json())?.path || '').trim();
+  const outPath = rawPath.startsWith('/') ? rawPath : '/' + rawPath;
+  if (!isSafeRefPath(outPath)) throw Error('酒馆返回的图片路径不受信任，已拒绝写入');
+  return outPath;
 }
-export async function imageBlob(path, {signal} = {}) {
+export async function imageBlob(path, {signal, maxBytes = 20 * 1024 * 1024} = {}) {
   const timeout = AbortSignal.timeout(30000), combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
   const r = await fetch(path, {signal: combined, referrerPolicy: 'no-referrer'});
   if (!r.ok) throw Error(`图片打不开（${r.status}）`);
-  return r.blob();
+  const len = Number(r.headers?.get?.('content-length') || 0);
+  if (maxBytes && len > maxBytes) throw Error('参考图文件超过 20 MB 上限');
+  const blob = await r.blob();
+  if (maxBytes && blob.size > maxBytes) throw Error('参考图文件超过 20 MB 上限');
+  return blob;
 }
 
 async function readPrefix(response, maxBytes = 4096) {
@@ -87,51 +106,52 @@ async function readPrefix(response, maxBytes = 4096) {
   for (const c of chunks) { out.set(c, at); at += c.length; }
   return new TextDecoder().decode(out);
 }
-/** 直接连；浏览器不让连（跨域）时，酒馆开着转发就走转发。 */
+/** 已通过免费 GET 探测确认必须走酒馆转发的站点，后续 POST 直接走转发避免重复发单。 */
+const corsProxyHosts = new Set();
+/** 直接连；GET/HEAD 遇跨域时自动走酒馆转发并记录站点；非幂等 POST 禁止在结果不确定时静默二次发单。 */
 export async function reach(url, init = {}) {
   const timeoutMs = init.timeout || 120000;
+  const noProxyFallback = !!init.noProxyFallback;
   const timeout = AbortSignal.timeout(timeoutMs);
   const combined = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
   const reqInit = {...init, signal: combined};
   delete reqInit.timeout;
-  if (proxyAddress(url)) {
+  delete reqInit.noProxyFallback;
+  const method = String(reqInit.method || 'GET').toUpperCase();
+  const isRead = method === 'GET' || method === 'HEAD';
+  const host = (() => { try { return new URL(url).host.toLowerCase(); } catch { return ''; } })();
+  const canUseProxy = !noProxyFallback && (!reqInit.body || typeof reqInit.body === 'string');
+  const sendViaProxy = async (target, label) => {
     let r;
-    try { r = await tavernFetch(url, reqInit); }
-    catch (error) {
+    try { r = await tavernFetch(target, reqInit); }
+    catch (err2) {
       if (init.signal?.aborted) throw new DOMException('已取消', 'AbortError');
-      if (timeout.aborted || error?.name === 'TimeoutError') throw Error('经酒馆转发请求超时');
-      throw Error('连不上酒馆转发接口，请检查酒馆连接');
+      if (timeout.aborted || err2?.name === 'TimeoutError') throw Error(label ? `经酒馆转发连 ${label} 超时` : '经酒馆转发请求超时');
+      throw Error(label ? `连不上 ${label}，请检查地址和网络` : '连不上酒馆转发接口，请检查酒馆连接');
     }
     const ct = r.headers?.get?.('content-type') || '';
     if (!r.ok || /text\/(html|plain)/i.test(ct)) {
       const head = await readPrefix(r);
-      if (/CORS proxy is disabled/i.test(head)) throw Error('酒馆的转发功能未开启：可以在酒馆 config.yaml 里把 enableCorsProxy 改成 true 再重启酒馆');
-      if (/<title>[^<]*Tavern/i.test(head)) throw Error('这个酒馆没有转发功能');
+      if (/CORS proxy is disabled/i.test(head)) throw Error(`${label ? `连不上 ${label}：` : ''}酒馆的转发功能未开启，可在酒馆 config.yaml 里把 enableCorsProxy 改成 true 再重启酒馆`);
+      if (/<title>[^<]*Tavern/i.test(head)) throw Error(`${label ? `连不上 ${label}，` : ''}这个酒馆没有转发功能`);
     }
     return r;
+  };
+  if (proxyAddress(url)) return sendViaProxy(url, '');
+  if (canUseProxy && host && corsProxyHosts.has(host)) {
+    return sendViaProxy('/proxy/' + encodeURIComponent(url), host);
   }
-  const started = Date.now(), method = String(reqInit.method || 'GET').toUpperCase();
   try { return await fetch(url, {...reqInit, credentials: 'omit', referrerPolicy: 'no-referrer'}); }
   catch (error) {
     if (init.signal?.aborted) throw new DOMException('已取消', 'AbortError');
     if (timeout.aborted || error?.name === 'TimeoutError') throw Error('请求超时，请稍后手动重试');
     if (error?.name === 'AbortError') throw error;
-    const host = (() => { try { return new URL(url).host; } catch { return url; } })();
-    if (method !== 'GET' && method !== 'HEAD' && Date.now() - started >= 3000) throw Error(`与 ${host} 连接中断（可能已经提交到服务端，已停止自动重发以避免重复扣费）`);
-    if (reqInit.body && typeof reqInit.body !== 'string') throw Error(`连不上 ${host}：地址不对、服务没开，或者它不让网页直接访问`);
-    let r;
-    try { r = await tavernFetch('/proxy/' + encodeURIComponent(url), reqInit); }
-    catch (err2) {
-      if (init.signal?.aborted) throw new DOMException('已取消', 'AbortError');
-      if (timeout.aborted || err2?.name === 'TimeoutError') throw Error(`经酒馆转发连 ${host} 超时`);
-      throw Error(`连不上 ${host}，请检查地址和网络`);
+    const label = host || url;
+    if (!isRead || !canUseProxy) {
+      throw Error(`无法直连 ${label}（可能是跨域限制或网络中断，为避免重复扣费未自动重发；若接口不支持网页直连，请先点「读取模型」自动探测或在地址前加 /proxy/）`);
     }
-    const ct = r.headers?.get?.('content-type') || '';
-    if (!r.ok || /text\/(html|plain)/i.test(ct)) {
-      const head = await readPrefix(r);
-      if (/CORS proxy is disabled/i.test(head)) throw Error(`连不上 ${host}：地址不对，或者它不让网页直接访问。可以在酒馆 config.yaml 里把 enableCorsProxy 改成 true 再重启酒馆`);
-      if (/<title>[^<]*Tavern/i.test(head)) throw Error(`连不上 ${host}，这个酒馆也没有转发功能`);
-    }
+    const r = await sendViaProxy('/proxy/' + encodeURIComponent(url), label);
+    if (host) corsProxyHosts.add(host);
     return r;
   }
 }

@@ -1,10 +1,10 @@
 // 楼层里的事：分镜写在哪、图画完放回哪、台词怎么来。全部存在 message.extra.huawaiyin，不动正文，模型看不到。
-import {app, castHere, cardKey, emit, paint, save, settingsHere} from './app.js';
+import {app, castHere, cardKey, emit, isPictureDeleted, paint, save, settingsHere} from './app.js';
 import {ask, planMessages, readPlan} from './writer.js';
 import {castOf} from './compose.js';
 import {squeeze} from './anchor.js';
 import {ctx, say} from './tavern.js';
-import {uid} from './settings.js';
+import {normalizeRefs, uid} from './settings.js';
 import {playAll, player, speech, voiceFor} from './voice.js';
 
 const KEY = 'huawaiyin';
@@ -19,6 +19,7 @@ export function bumpChat() {
   chatEpoch++;
   clearTimeout(saving); saving = 0; savingEpoch = -1;
   for (const [id, j] of [...jobs.entries()]) if (j.state === 'error') jobs.delete(id);
+  emit('chat-changed', chatEpoch);
   notifyQueue();
 }
 
@@ -82,7 +83,10 @@ export async function appendManualShot(shot, pic) {
   const c = ctx(), id = c.chat.length - 1, m = c.chat[id];
   if (!m) throw Error('现在没有打开聊天');
   const d = openData(m);
-  (d.shots ||= []).push({...structuredClone(shot), id: uid(), anchor: '', engine: pic.engine, style: pic.style, pics: [pic], sel: 0});
+  const cleanShot = structuredClone(shot);
+  const cleanRefs = normalizeRefs(cleanShot.refs).filter(r => !isPictureDeleted(r.path));
+  if (cleanRefs.length) cleanShot.refs = cleanRefs; else delete cleanShot.refs;
+  (d.shots ||= []).push({...cleanShot, id: uid(), anchor: '', engine: pic.engine, style: pic.style, pics: [pic], sel: 0});
   const i = m.swipe_id, info = m.swipe_info?.[i];
   if (info) { info.extra ||= {}; info.extra[KEY] = structuredClone(m.extra[KEY]); }
   await Promise.resolve(c.saveChat?.());
@@ -158,13 +162,13 @@ function addCast(list, key) {
 }
 
 // ---------- 画 ----------
-export async function paintShot(m, shotId, {engine, style, extra} = {}) {
+export async function paintShot(m, shotId, {engine, style, extra, retrySave = false} = {}) {
   const shot = everywhere(m, shotId)[0]; if (!shot) return;
   const prev = jobs.get(shotId);
   if (prev?.state && prev.state !== 'error') return;
   const useEngine = engine || shot.engine || app.s.engine;
   const useStyle = style || (useEngine === shot.engine ? shot.style : '') || app.s.style[useEngine];
-  const premade = prev?.state === 'error' && prev.made && prev.engine === useEngine && prev.style === useStyle ? prev.made : null;
+  const premade = retrySave && prev?.state === 'error' && prev.made && prev.engine === useEngine && prev.style === useStyle ? prev.made : null;
   const epoch = chatEpoch, token = Symbol('shot'), abort = new AbortController();
   const job = {state: 'wait', abort, since: Date.now(), engine: useEngine, style: useStyle, token, epoch};
   if (engine || style) { for (const s of everywhere(m, shotId)) { s.engine = useEngine; s.style = useStyle; } }
@@ -190,7 +194,14 @@ const keepAll = (m, expectedEpoch = chatEpoch) => {
   else if (expectedEpoch === chatEpoch) Promise.resolve(ctx()?.saveChat?.()).catch(e => say('保存聊天记录失败：' + (e?.message || String(e)), 'error'));
 };
 export function stopShot(m, id) { jobs.get(id)?.abort?.abort(); jobs.delete(id); touch(m); }
-export function changeShot(m, id, change) { for (const s of everywhere(m, id)) Object.assign(s, change); keepAll(m); touch(m); }
+export function changeShot(m, id, change) {
+  const prev = jobs.get(id);
+  if (prev?.state === 'error' && prev.made && ('scene' in change || 'tags' in change || 'people' in change || 'refs' in change || 'aspect' in change || 'style' in change || 'engine' in change)) {
+    delete prev.made;
+  }
+  for (const s of everywhere(m, id)) Object.assign(s, change);
+  keepAll(m); touch(m);
+}
 export function removeShot(m, id) { stopShot(m, id); const d = dataOf(m); if (d) d.shots = d.shots.filter(s => s.id !== id); keepAll(m); touch(m); }
 export function clearMessage(m) {
   dataOf(m)?.shots?.forEach(s => stopShot(m, s.id));
@@ -205,16 +216,21 @@ export function purgePictureFromChat(path) {
     const clean = x => {
       const shots = x?.[KEY]?.shots; if (!Array.isArray(shots)) return;
       for (const s of shots) {
-        if (!Array.isArray(s.pics) || !s.pics.some(p => p?.path === path)) continue;
-        s.pics = s.pics.filter(p => p?.path !== path);
-        s.sel = Math.min(s.sel || 0, Math.max(0, s.pics.length - 1));
-        dirty = true;
+        if (Array.isArray(s.pics) && s.pics.some(p => p?.path === path)) {
+          s.pics = s.pics.filter(p => p?.path !== path);
+          s.sel = Math.min(s.sel || 0, Math.max(0, s.pics.length - 1));
+          dirty = true;
+        }
+        if (Array.isArray(s.refs) && s.refs.some(r => r?.path === path)) {
+          s.refs = s.refs.filter(r => r?.path !== path);
+          dirty = true;
+        }
       }
     };
     clean(m.extra);
     (m.swipe_info || []).forEach(info => clean(info?.extra));
   }
-  if (dirty) Promise.resolve(c.saveChat?.()).catch(() => {});
+  if (dirty) Promise.resolve(c.saveChat?.()).catch(e => { console.error('[画外音] 清理已删图片后保存聊天失败', e); say('已删除图片，但保存聊天记录失败：' + (e?.message || String(e)), 'error'); });
 }
 
 // ---------- 台词 ----------

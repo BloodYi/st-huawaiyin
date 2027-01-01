@@ -11,6 +11,9 @@ export const ENGINE_NAMES = {banana: 'Banana', gpt: 'GPT', nai: 'NovelAI', comfy
 export const styleKind = engine => engine === 'nai' ? 'nai' : engine === 'gpt' || engine === 'banana' ? 'prose' : 'sd';
 export const VOICE_ENGINES = ['fish', 'mini', 'eleven', 'mimo', 'doubao', 'custom'];
 export const VOICE_NAMES = {fish: 'Fish Audio', mini: 'MiniMax', eleven: 'ElevenLabs', mimo: '小米 MiMo', doubao: '豆包语音', custom: '自己的接口'};
+export const REF_ROLES = ['edit', 'compose', 'style', 'general'];
+export const REF_ROLE_NAMES = {edit: '改图底图', compose: '构图参考', style: '画风参考', general: '综合参考'};
+export const MAX_SHOT_REFS = 4;
 export const uid = () => (globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2) + Date.now().toString(36)).replace(/-/g, '').slice(0, 12);
 
 const CONN = {
@@ -37,7 +40,7 @@ export function defaults() {
     voice: {on: false, source: 'quote', auto: false, language: 'zh', engine: 'fish', conns: {}, fallback: {female: null, male: null}, volume: 1},
     save: {webp: true, folder: 'huawaiyin'},
     look: {theme: 'auto', ball: true, at: null},
-    draft: {idea: '', polish: true, aspect: 'auto', count: 1, cast: []},
+    draft: {idea: '', polish: true, aspect: 'auto', count: 1, cast: [], refs: []},
     keysInTavern: false, keys: {},
   };
 }
@@ -47,13 +50,54 @@ const clampInt = (v, min, max, fallback) => { const n = Number(v); return Number
 const clampNum = (v, min, max, fallback) => { const n = Number(v); return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback; };
 const cleanStrList = v => Array.isArray(v) ? v.map(x => typeof x === 'string' ? x.trim() : '').filter(Boolean) : [];
 const safePortrait = v => Array.isArray(v) && v.length === 2 && v.every(n => Number.isFinite(Number(n)) && Number(n) >= 64 && Number(n) <= 4096) ? [Math.round(Number(v[0])), Math.round(Number(v[1]))] : [832, 1216];
+const SAFE_IMG_EXT = /\.(?:png|jpe?g|webp|gif|avif)$/i;
+const TRUSTED_IMG_PREFIX = /^\/(?:user\/images|characters|assets|img)\//i;
+/** 垫图/参考图只允许酒馆本地可信图片目录内的栅格图片路径，按浏览器 URL 规则规范化后校验。 */
+export function isSafeRefPath(u) {
+  if (typeof u !== 'string') return false;
+  if (/[\x00-\x1f\x7f\\?#]/.test(u)) return false;
+  const s = u.trim();
+  if (!s || s !== u || !s.startsWith('/') || s.startsWith('//')) return false;
+  if (/%(?:2e|2f|5c|0[0-9a-f]|1[0-9a-f]|7f)/i.test(s)) return false;
+  if (/(?:^|\/)\.\.?(?:\/|$)/.test(s)) return false;
+  let parsed;
+  try { parsed = new URL(s, 'https://local.invalid'); } catch { return false; }
+  if (parsed.origin !== 'https://local.invalid' || parsed.search || parsed.hash) return false;
+  const norm = parsed.pathname;
+  let decoded;
+  try { decoded = decodeURIComponent(norm); } catch { return false; }
+  if (/[\x00-\x1f\x7f\\?#]/.test(decoded) || /%(?:2e|2f|5c)/i.test(decoded)) return false;
+  if (/(?:^|\/)\.\.?(?:\/|$)/.test(decoded)) return false;
+  if (/^\/(?:api|proxy)\//i.test(norm) || /^\/(?:api|proxy)\//i.test(decoded)) return false;
+  if (!TRUSTED_IMG_PREFIX.test(norm) || !TRUSTED_IMG_PREFIX.test(decoded)) return false;
+  if (!SAFE_IMG_EXT.test(norm) || !SAFE_IMG_EXT.test(decoded)) return false;
+  return true;
+}
 export const isSafeAssetUrl = (u, {allowExternal = false} = {}) => {
-  const s = String(u || '').trim(); if (!s) return false;
-  if (s.startsWith('/') && !s.startsWith('//')) return true;
-  if (/^assets\//i.test(s) || /^blob:/i.test(s) || /^data:image\/(?:png|jpe?g|webp|gif|avif);base64,/i.test(s)) return true;
+  if (typeof u !== 'string' || /[\x00-\x1f\x7f\\]/.test(u)) return false;
+  const s = u.trim(); if (!s) return false;
+  if (s.startsWith('/')) return isSafeRefPath(s);
+  if (/^assets\//i.test(s)) return isSafeRefPath('/' + s);
+  if (/^blob:/i.test(s) || /^data:image\/(?:png|jpe?g|webp|gif|avif);base64,/i.test(s)) return true;
   if (!allowExternal) return false;
   try { const parsed = new URL(s); return parsed.protocol === 'https:' || parsed.protocol === 'http:'; } catch { return false; }
 };
+export function normalizeRefs(list) {
+  const out = [], seen = new Set();
+  for (const r of Array.isArray(list) ? list : []) {
+    if (!isObject(r)) continue;
+    const path = String(r.path || '').trim();
+    if (!isSafeRefPath(path) || seen.has(path)) continue;
+    seen.add(path);
+    out.push({
+      path,
+      role: REF_ROLES.includes(r.role) ? r.role : 'general',
+      note: String(r.note || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+    });
+    if (out.length >= MAX_SHOT_REFS) break;
+  }
+  return out;
+}
 /** 缺的补上、多的留着：旧版本存下来的设置升级后不丢。 */
 function fill(value, base) {
   if (!isObject(base)) return value === undefined ? base : value;
@@ -96,6 +140,7 @@ export function normalize(value) {
   s.draft.count = clampInt(s.draft.count, 1, 4, 1);
   if (!['auto', 'portrait', 'landscape', 'square'].includes(s.draft.aspect)) s.draft.aspect = 'auto';
   s.draft.cast = cleanStrList(s.draft.cast);
+  s.draft.refs = normalizeRefs(s.draft.refs);
   if (!['auto', 'light', 'dark'].includes(s.look.theme)) s.look.theme = 'auto';
   if (!VOICE_ENGINES.includes(s.voice.engine)) s.voice.engine = 'fish';
   if (!['quote', 'plan', 'inline'].includes(s.voice.source)) s.voice.source = 'quote';
@@ -299,7 +344,10 @@ export function sanitizeExport(s) {
     }
   }
   if (copy.writer?.url) copy.writer.url = stripQuerySecrets(copy.writer.url);
-  for (const st of copy.styles || []) if (st.sample && /^https?:\/\//i.test(st.sample)) delete st.sample;
+  for (const c of copy.cast || []) {
+    if (typeof c.ref === 'string' && /^(?:data:|blob:|https?:)/i.test(c.ref)) { c.ref = null; stripped.push('角色内联参考图'); }
+  }
+  for (const st of copy.styles || []) if (st.sample && /^(?:https?:|data:|blob:)/i.test(st.sample)) delete st.sample;
   return {data: copy, stripped: [...new Set(stripped)]};
 }
 export const connSlot = (engine, conn) => `${engine}:${conn.id}`;

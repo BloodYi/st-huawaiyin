@@ -46,7 +46,7 @@ https://github.com/BloodYi/st-huawaiyin
 - **句子**：给 Banana 和 GPT。
 - **tag**：给 NovelAI、ComfyUI 和 SD WebUI。用 NovelAI 的写法，发给 ComfyUI 和 SD WebUI 时会自动换成它们的权重写法。
 
-「角色」里记下每个人的外貌，之后的图都照着画。Banana 和 GPT 还能带上角色参考图。
+「角色」里记下每个人的外貌，之后的图都照着画。Banana 和 GPT 除了角色参考图，也支持在「出图」页或楼层卡片「改画面」里上传最多 4 张垫图 / 图生图参考（改图底图、构图参考、画风参考、综合参考），画廊与楼层大图也可一键「拿去改图」。
 
 ![出图页](docs/draw.webp)
 

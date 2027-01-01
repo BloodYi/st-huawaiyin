@@ -1,16 +1,19 @@
 // 全插件共用的状态：设置、事件、画廊、出图队列。
-import {NAME, normalize, connOf, connSlot, keyOf, styleOf, ENGINE_NAMES} from './settings.js';
-import {castOf} from './compose.js';
+import {NAME, normalize, connOf, connSlot, keyOf, styleOf, ENGINE_NAMES, isSafeRefPath, REF_ROLE_NAMES} from './settings.js';
+import {planRefs} from './compose.js';
 import {draw} from './engines.js';
-import {blobToBase64, ctx, headers, imageBlob, imageDimensions, readFileResult, saveImage, shrink, writeFile} from './tavern.js';
+import {blobToBase64, ctx, headers, imageBlob, imageDimensions, imageKind, readFileResult, saveImage, shrink, writeFile} from './tavern.js';
 
 export const app = {s: null};
 const ears = new Map();
+let settingsEpoch = 0;
+export const currentSettingsEpoch = () => settingsEpoch;
+export const bumpSettings = () => ++settingsEpoch;
 export const on = (name, fn) => { if (!ears.has(name)) ears.set(name, new Set()); ears.get(name).add(fn); return () => ears.get(name).delete(fn); };
 export const emit = (name, value) => { for (const fn of ears.get(name) || []) try { fn(value); } catch (error) { console.error('[画外音]', error); } };
 
-export function load() { const all = ctx().extensionSettings; app.s = all[NAME] = normalize(all[NAME]); return app.s; }
-export function save(what = '') { ctx().saveSettingsDebounced(); emit('settings', what); }
+export function load() { const all = ctx().extensionSettings; app.s = all[NAME] = normalize(all[NAME]); settingsEpoch++; return app.s; }
+export function save(what = '') { if (what === 'import') settingsEpoch++; ctx().saveSettingsDebounced(); emit('settings', what); }
 
 /** 现在开着的角色卡：角色外貌按卡分开，免得两张卡里同名的人串脸。 */
 export function cardKey() { const c = ctx(); if (c.groupId) return 'group:' + c.groupId; const who = c.characters?.[c.characterId]; return who?.avatar || ''; }
@@ -65,12 +68,29 @@ async function flushOnce() {
 function flush() { flushChain = flushChain.then(flushOnce, flushOnce); return flushChain; }
 const later = () => { clearTimeout(timer); timer = setTimeout(flush, 800); };
 export function addToGallery(pic) { gone.delete(pic.path); rows = merge([pic], rows || []); emit('gallery'); later(); }
+export const isPictureDeleted = path => typeof path === 'string' && gone.has(path);
 export async function removePicture(path) {
   let r;
   try { r = await fetch('/api/images/delete', {method: 'POST', headers: {...headers(), 'Content-Type': 'application/json'}, body: JSON.stringify({path}), signal: AbortSignal.timeout(20000)}); }
   catch { throw Error('网络异常，删不掉这张图，请稍后再试'); }
   if (!r.ok && r.status !== 404) throw Error('删不掉这张图（' + r.status + '）');
-  gone.add(path); rows = (rows || []).filter(x => x.path !== path); emit('picture-removed', path); emit('gallery'); later();
+  gone.add(path);
+  rows = (rows || []).filter(x => x.path !== path);
+  let castChanged = false, draftRefRemoved = false;
+  if (app.s) {
+    for (const c of app.s.cast || []) if (c.ref === path) { c.ref = null; castChanged = true; }
+    if (Array.isArray(app.s.draft?.refs)) {
+      for (let i = app.s.draft.refs.length - 1; i >= 0; i--) {
+        if (app.s.draft.refs[i]?.path === path) { app.s.draft.refs.splice(i, 1); draftRefRemoved = true; }
+      }
+    }
+    if (castChanged) save('cast');
+    if (draftRefRemoved) save('draft');
+  }
+  emit('picture-removed', path);
+  if (draftRefRemoved) emit('draft-ref-removed', path);
+  emit('gallery');
+  later();
 }
 
 // ---------- 出图 ----------
@@ -89,12 +109,46 @@ const sleep = (ms, signal) => new Promise((ok, no) => {
   const stop = () => { clearTimeout(t); no(new DOMException('已取消', 'AbortError')); };
   signal?.addEventListener('abort', stop, {once: true});
 });
-async function refsOf(shot, cast, signal) {
+const MIME_OF = {png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif'};
+export async function refsOf(shot, cast, signal) {
+  if (shot?.refs != null) {
+    if (!Array.isArray(shot.refs)) throw Error('参考图配置格式无效，请重新选择参考图');
+    for (const r of shot.refs) {
+      if (!r || typeof r !== 'object' || !isSafeRefPath(r.path)) throw Error('参考图路径无效，请重新上传参考图');
+      if (gone.has(r.path)) throw Error('参考图已被删除，请重新选择参考图后再画');
+    }
+  }
+  const planned = planRefs(shot, cast);
   const out = [], missing = [];
-  for (const p of shot.people || []) {
-    const c = castOf(cast, p.name); if (!c?.ref || !c.useRef || out.some(r => r.name === c.name) || out.length >= 4) continue;
-    try { const small = await shrink(await imageBlob(c.ref, {signal}), {max: 1024, type: 'image/jpeg', quality: .9}); out.push({name: c.name, image: await blobToBase64(small), type: small.type}); }
-    catch (err) { if (signal?.aborted || err?.name === 'AbortError') throw err; missing.push(c.name); }
+  for (const item of planned) {
+    if (item.kind === 'cast') {
+      try {
+        const raw = await imageBlob(item.path, {signal});
+        const rawKind = await imageKind(raw);
+        if (!rawKind) throw Error('文件不是有效的图片');
+        const small = await shrink(raw, {max: 1024, type: 'image/jpeg', quality: .9});
+        const outKind = await imageKind(small);
+        if (!outKind) throw Error('图片转换结果无效');
+        out.push({kind: 'cast', name: item.name, path: item.path, image: await blobToBase64(small), type: MIME_OF[outKind] || 'image/jpeg'});
+      } catch (err) {
+        if (signal?.aborted || err?.name === 'AbortError') throw err;
+        missing.push(item.name);
+      }
+    } else {
+      try {
+        const raw = await imageBlob(item.path, {signal});
+        const rawKind = await imageKind(raw);
+        if (!rawKind) throw Error('文件不是有效的图片');
+        const [w, h] = await imageDimensions(raw);
+        const small = await shrink(raw, {max: 1280, type: 'image/jpeg', quality: .88});
+        const outKind = await imageKind(small);
+        if (!outKind) throw Error('图片转换结果无效');
+        out.push({kind: 'ref', role: item.role, note: item.note, path: item.path, image: await blobToBase64(small), type: MIME_OF[outKind] || 'image/jpeg', ...(w > 0 && h > 0 ? {w, h} : {})});
+      } catch (err) {
+        if (signal?.aborted || err?.name === 'AbortError') throw err;
+        throw Error(`参考图加载失败（${REF_ROLE_NAMES[item.role] || '参考图'}：${err?.message || '打不开'}），已取消本次出图以免按纯文生图扣费`);
+      }
+    }
   }
   return {refs: out, missing};
 }
@@ -104,21 +158,33 @@ export const jobSetup = ({engine = app.s.engine, connId = '', style, cast = cast
   const conn = structuredClone(rawConn);
   const slot = connSlot(engine, conn);
   const key = keyOf(app.s, slot, {strict: strictKey ? 'throw' : true});
-  return {engine, conn, key, style: structuredClone(styleOf(app.s, engine, style)), cast: structuredClone(cast), from: cardName()};
+  return {engine, conn, key, style: structuredClone(styleOf(app.s, engine, style)), cast: structuredClone(cast), from: cardName(), card: cardKey(), settingsVer: settingsEpoch};
 };
 
-/** 画一张并存进酒馆。onState('wait' | 'draw' | 'save')。支持传入 premade 仅重试存图不重复出图。 */
-export async function paint({shot, engine, connId, style, aspect = 'auto', extra, cast, signal, premade = null, onState = () => {}}) {
-  const job = {...jobSetup({engine, connId, style, cast, strictKey: true}), shot: structuredClone(shot), aspect, extra, signal}; onState('wait');
+/** 画一张并存进酒馆。onState('wait' | 'draw' | 'save')。支持传入冻结的 setup、预解析 resolvedRefs 或 premade（仅重试存图）。 */
+export async function paint({shot, setup = null, resolvedRefs = null, engine, connId, style, aspect = 'auto', extra, cast, signal, premade = null, onState = () => {}}) {
+  const base = setup ? structuredClone(setup) : jobSetup({engine, connId, style, cast, strictKey: true});
+  const job = {...base, shot: structuredClone(shot), aspect, extra, signal}; onState('wait');
   const leave = await enter(job.engine, signal);
   try {
     let made = premade;
+    let refCount = made?.refCount ?? 0;
+    let usedStyleRef = !!made?.usedStyleRef;
     if (!made) {
       onState('draw');
       if (job.engine === 'gpt' || job.engine === 'banana') {
-        const {refs, missing} = await refsOf(job.shot, job.cast, signal);
-        job.refs = refs;
-        if (missing.length) console.warn('[画外音] 参考图加载失败，已按文字外貌继续：', missing.join('、'));
+        if (Array.isArray(resolvedRefs)) {
+          for (const r of resolvedRefs) {
+            if (r?.kind === 'ref' && r.path && gone.has(r.path)) throw Error('参考图已被删除，已取消本次出图');
+          }
+          job.refs = structuredClone(resolvedRefs);
+        } else {
+          const {refs, missing} = await refsOf(job.shot, job.cast, signal);
+          job.refs = refs;
+          if (missing.length) console.warn('[画外音] 参考图加载失败，已按文字外貌继续：', missing.join('、'));
+        }
+        refCount = job.refs.length;
+        usedStyleRef = job.refs.some(r => r?.kind === 'ref' && r.role === 'style');
       }
       try { made = await draw(job); } catch (error) {
         // 仅对明确限流 429 自动退避重试，不对不确定是否已扣费的 502/503 重发。
@@ -126,6 +192,8 @@ export async function paint({shot, engine, connId, style, aspect = 'auto', extra
         await sleep(4000, signal);
         made = await draw(job);
       }
+      made.refCount = refCount;
+      made.usedStyleRef = usedStyleRef;
     }
     signal?.throwIfAborted?.();
     onState('save');
@@ -137,7 +205,8 @@ export async function paint({shot, engine, connId, style, aspect = 'auto', extra
       if (!signal?.aborted) saveErr.made = made;
       throw saveErr;
     }
-    const pic = {path, engine: job.engine, model: job.conn.model || '', style: job.style.id, styleName: job.style.name, title: job.shot.title || '', prompt: made.prompt, ...(made.negative ? {negative: made.negative} : {}), ...(made.seed != null ? {seed: made.seed} : {}), w: size[0], h: size[1], at, from: job.from};
+    const styleName = usedStyleRef ? '画风参考' : job.style.name;
+    const pic = {path, engine: job.engine, model: job.conn.model || '', style: job.style.id, styleName, title: job.shot.title || '', prompt: made.prompt, ...(made.negative ? {negative: made.negative} : {}), ...(made.seed != null ? {seed: made.seed} : {}), ...(refCount ? {refCount} : {}), w: size[0], h: size[1], at, from: job.from};
     addToGallery(pic); return pic;
   } finally { leave(); }
 }

@@ -54,16 +54,41 @@ export function popup(at, content) {
 }
 
 // ---------- 大图 ----------
-export function lightbox(pics, at = 0, {onremove} = {}) {
-  let i = at; const box = h('div', {class: 'light', role: 'dialog', 'aria-modal': 'true', 'aria-label': '看大图'}), close = () => { box.remove(); document.removeEventListener('keydown', key, true); };
-  const key = e => { if (root.querySelector('.ask')) return; if (['Escape', 'ArrowLeft', 'ArrowRight'].includes(e.key)) { e.stopImmediatePropagation(); e.preventDefault(); e.key === 'Escape' ? close() : go(e.key === 'ArrowLeft' ? -1 : 1); } }, go = d => { i = (i + d + pics.length) % pics.length; show(); };
+export function lightbox(pics, at = 0, {onremove, onedit, allowDelete = true} = {}) {
+  let i = at;
+  const prevFocus = root?.activeElement || document.activeElement;
+  const box = h('div', {class: 'light', role: 'dialog', 'aria-modal': 'true', 'aria-label': '看大图', tabindex: '-1'});
+  const close = () => {
+    box.remove();
+    document.removeEventListener('keydown', key, true);
+    if (prevFocus?.isConnected) prevFocus.focus?.();
+  };
+  const focusables = () => [...box.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')];
+  const key = e => {
+    if (root.querySelector('.ask')) return;
+    if (e.key === 'Tab') {
+      const list = focusables();
+      if (!list.length) { e.preventDefault(); box.focus(); return; }
+      const cur = root.activeElement, first = list[0], last = list[list.length - 1];
+      if (e.shiftKey) {
+        if (!box.contains(cur) || cur === first) { e.preventDefault(); last.focus(); }
+      } else if (!box.contains(cur) || cur === last) {
+        e.preventDefault(); first.focus();
+      }
+      return;
+    }
+    if (['Escape', 'ArrowLeft', 'ArrowRight'].includes(e.key)) { e.stopImmediatePropagation(); e.preventDefault(); e.key === 'Escape' ? close() : go(e.key === 'ArrowLeft' ? -1 : 1); }
+  };
+  const go = d => { i = (i + d + pics.length) % pics.length; show(); };
   function show() {
     const p = pics[i]; if (!p) return close();
     box.replaceChildren(h('div', {class: 'stage', onclick: e => { if (e.target.classList.contains('stage')) close(); }}, h('img', {src: p.path, alt: p.title || '图', referrerpolicy: 'no-referrer'}), pics.length > 1 && h('button', {class: 'nav l', 'aria-label': '上一张', onclick: () => go(-1)}, icon('left', 24)), pics.length > 1 && h('button', {class: 'nav r', 'aria-label': '下一张', onclick: () => go(1)}, icon('right', 24)), h('button', {class: 'shut', 'aria-label': '关闭', onclick: close}, icon('x', 22))),
       h('div', {class: 'info'}, h('div', {}, h('b', {}, p.title || '未命名'), h('br'), `${picLabel(p)}${p.w ? ` · ${p.w}×${p.h}` : ''}${pics.length > 1 ? ` · ${i + 1}/${pics.length}` : ''}`),
+        onedit && btn('拿去改图', {icon: 'frames', small: true, onclick: () => { if (onedit(p) !== false) close(); }}),
         p.prompt && btn('提示词', {icon: 'copy', small: true, onclick: () => copyText([p.prompt, p.negative && '负面：' + p.negative, p.seed != null && '种子：' + p.seed].filter(Boolean).join('\n\n')).then(() => say('提示词复制好了', 'success'))}),
         btn('下载', {icon: 'down', small: true, onclick: () => download(p.path, p.path.split('/').at(-1))}),
-        btn('删除', {icon: 'trash', small: true, onclick: async () => { if (!await sure('删除这张图', '图片文件会从酒馆里删掉，不能恢复。')) return; await removePicture(p.path); onremove?.(p); pics = pics.filter(x => x !== p); i = Math.min(i, pics.length - 1); show(); }})));
+        allowDelete && btn('删除', {icon: 'trash', small: true, onclick: async () => { if (!await sure('删除这张图', '图片文件会从酒馆里删掉，不能恢复。')) return; await removePicture(p.path); onremove?.(p); pics = pics.filter(x => x !== p); i = Math.min(i, pics.length - 1); show(); }})));
+    (box.querySelector('.shut') || box).focus();
   }
   document.addEventListener('keydown', key, true); shell().append(box); show(); return close;
 }

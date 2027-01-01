@@ -1,6 +1,7 @@
 // 主面板：出图、画风、角色、配音、接口、画廊、设置。
-import {app, cardKey, cardName, castHere, gallery, jobSetup, on, paint, picLabel, save} from '../app.js';
-import {clearOrphanImageKeys, connOf, connSlot, defaults, ENGINES, ENGINE_NAMES, keyMismatch, keyOf, moveKeys, NAME, newConn, normalize, sanitizeExport, setKey, slotDestination, styleKind, styleOf, stylesFor, uid, VOICE_ENGINES, VOICE_NAMES} from '../settings.js';
+import {app, cardKey, cardName, castHere, currentSettingsEpoch, gallery, isPictureDeleted, jobSetup, on, paint, picLabel, refsOf, save} from '../app.js';
+import {clearOrphanImageKeys, connOf, connSlot, defaults, ENGINES, ENGINE_NAMES, keyMismatch, keyOf, moveKeys, NAME, newConn, normalize, normalizeRefs, REF_ROLE_NAMES, sanitizeExport, setKey, slotDestination, styleKind, styleOf, stylesFor, uid, VOICE_ENGINES, VOICE_NAMES} from '../settings.js';
+import {castOf} from '../compose.js';
 import {TTSParameters as P} from '../core/parameters.js';
 import {NAI_MODELS, NAI_MODEL_NAMES} from '../core/novelai.js';
 import {GPT_QUALITIES} from '../core/image-engines.js';
@@ -13,73 +14,174 @@ import {importPhone, phone} from '../phone.js';
 import check from '../../style-check.json';
 import {askFile, btn, copyText, download, field, h, icon, note, number, pick, secret, seg, segOf, stepper, text, toggle} from './kit.js';
 import {ball, closeAllSlips, dress, lightbox, pegs, popup, setSheetBox, shell, slip, sure, tint} from './shell.js';
+import {addDraftEditRef, createRefSession, refEditor} from './refs.js';
 import {voicePicker} from './voices.js';
 
 const TABS = [['draw', '出图', 'pencil'], ['style', '画风', 'brush'], ['cast', '角色', 'person'], ['voice', '配音', 'wave'], ['link', '接口', 'plug'], ['wall', '画廊', 'frames'], ['set', '设置', 'gear']];
 export const ASSETS = new URL('./assets/', import.meta.url).href;
 const ui = {tab: 'draw', box: null, page: null, kind: 'banana', link: 'banana', table: [], show: 0, wall: ''};
+const draftRefSession = createRefSession();
 const shape = a => h('span', {class: 'shape ' + a});
 const engineSeg = (now, pickOne, list = ENGINES) => { const s = seg(list.map(e => [e, ENGINE_NAMES[e], {style: tint(e)}]), now, pickOne, {kind: 'tint'}); return s; };
 const sample = (style, scene = 'rain') => style.sample || (style.built && style.look !== '' && check.styles[style.id] ? `${ASSETS}styles/${style.id}-${scene}.webp` : '');
 const WRITER = {tavern: '酒馆当前模型', profile: '酒馆连接配置', api: '自己的接口'};
 
 // ---------- 框架 ----------
-export function openBook(tab) {
+export function openBook(tab, more) {
   const host = document.querySelector('#huawaiyin'); if (host) dress(host);
-  if (tab) ui.tab = tab; if (ui.box?.isConnected) return show();
+  if (more?.editRef) {
+    try { addDraftEditRef(more.editRef); }
+    catch (e) { say(e.message || String(e), 'error'); return false; }
+  }
+  if (tab && Object.prototype.hasOwnProperty.call(PAGES, tab)) ui.tab = tab;
+  if (ui.box?.isConnected) { show(); return true; }
   const esc = e => { if (e.key === 'Escape' && !shell().querySelector('.over,.pop,.light')) { e.stopImmediatePropagation(); closeBook(); } };
   ui.head = h('div', {class: 'head'}); ui.holder = h('div', {style: 'flex:1;min-height:0;display:flex;flex-direction:column'}); ui.tabs = h('div', {class: 'tabs', role: 'tablist'});
   const sheet = h('section', {class: 'sheet'}, pegs(), ui.head, ui.holder); setSheetBox(sheet);
   ui.box = h('div', {class: 'back', role: 'dialog', 'aria-modal': 'true', 'aria-label': '画外音', onclick: e => { if (e.target === ui.box) closeBook(); }}, h('div', {class: 'book'}, ui.tabs, sheet)); ui.esc = esc;
   document.addEventListener('keydown', esc, true); shell().append(ui.box); show();
+  return true;
 }
-export function closeBook() { closeAllSlips(); ui.box?.remove(); ui.box = null; document.removeEventListener('keydown', ui.esc, true); if (/^(?:try|sample):/.test(player.now?.id || '')) player.stop(); }
+export function closeBook() { closeAllSlips(); ui.refCleanup?.(); ui.refCleanup = null; ui.box?.remove(); ui.box = null; document.removeEventListener('keydown', ui.esc, true); if (/^(?:try|sample):/.test(player.now?.id || '')) player.stop(); }
 function head() {
   if (!ui.box) return; const s = app.s, e = s.engine, cell = (a, b, tab, cls = '', style = null) => h('button', {type: 'button', class: 'cell ' + cls, style, ...(style ? {'data-tint': ''} : {}), onclick: () => { if (tab === 'link') ui.link = e; openBook(tab); }}, h('small', {}, a), h('span', {}, b));
   ui.head.replaceChildren(h('div', {class: 'name'}, h('b', {class: 'title'}, '画外音'), h('span', {class: 'stamp title'}, 'V.O.')), cell('引擎', ENGINE_NAMES[e], 'link', 'eng', tint(e)), cell('画风', styleOf(s, e).name, 'style', 'sty1'), cell('提示词', WRITER[s.writer.source], 'link', 'wri'), cell('配音', s.voice.on ? VOICE_NAMES[s.voice.engine] : '关着', 'voice', 'voi'), h('button', {type: 'button', class: 'close', 'aria-label': '关闭', onclick: closeBook}, icon('x', 20)));
   ui.head.querySelector('.wri').onclick = () => { ui.link = 'writer'; openBook('link'); };
 }
 function show() {
+  ui.refCleanup?.(); ui.refCleanup = null;
   ui.tabs.replaceChildren(...TABS.map(([id, name, i]) => h('button', {type: 'button', role: 'tab', 'aria-selected': String(ui.tab === id), class: ui.tab === id ? 'on' : '', onclick: () => { ui.tab = id; show(); }}, icon(i, 19), name)));
   head(); ui.page = h('div', {class: 'page'}); ui.holder.replaceChildren(ui.page); PAGES[ui.tab](ui.page);
 }
 const again = () => { if (!ui.box) return; const top = ui.page.scrollTop; show(); ui.page.scrollTop = top; };
-on('settings', () => head()); on('gallery', () => { if (ui.box && ui.tab === 'wall') again(); });
+on('settings', k => {
+  if (k === 'import') draftRefSession.cancelAll();
+  head();
+});
+on('gallery', () => { if (ui.box && ui.tab === 'wall') again(); });
+on('draft-ref-removed', () => say('刚删除的图片已从出图草稿垫图中移除，请重新确认垫图后再开画', 'warning'));
 on('picture-removed', path => {
   const before = ui.table.length;
   ui.table = ui.table.filter(x => x.pic?.path !== path);
+  for (const x of ui.table) {
+    if (Array.isArray(x.shot?.refs) && x.shot.refs.some(r => r?.path === path)) {
+      x.shot.refs = x.shot.refs.filter(r => r?.path !== path);
+      x.lostRef = true;
+    }
+  }
   if (ui.table.length !== before) { ui.show = Math.min(ui.show, Math.max(0, ui.table.length - 1)); if (ui.right?.isConnected) table(ui.right); }
+  ui.refreshRefs?.();
 });
 
 // ---------- 出图 ----------
 function drawPage(page) {
   page.classList.add('split'); const s = app.s, d = s.draft, left = h('div'), right = h('div', {class: 'table'}); page.append(left, right);
+  d.refs = normalizeRefs(d.refs);
   const idea = text(d, 'idea', {area: 5, what: 'draft', placeholder: '想画什么？用中文说就行。\n比如：下雨的傍晚，她撑着伞站在便利店门口等人'}); idea.classList.add('idea');
+  const syncIdeaHint = () => {
+    idea.placeholder = d.refs.some(r => r.role === 'edit')
+      ? '写下要怎么改这张底图（用中文说就行）。\n比如：把红伞换成黄伞，背景改成傍晚夕阳'
+      : '想画什么？用中文说就行。\n比如：下雨的傍晚，她撑着伞站在便利店门口等人';
+  };
   const strip = h('div', {class: 'strip'}), sum = h('p', {class: 'sum'}), people = h('div', {class: 'chips'}), here = castHere();
-  const sums = () => { const j = jobSetup(); sum.textContent = [ENGINE_NAMES[j.engine], j.conn.model || (j.engine === 'comfy' || j.engine === 'sdwebui' ? '当前模型' : '没选模型'), j.style.name].join(' · '); };
-  const strips = () => strip.replaceChildren(...stylesFor(s, s.engine).map(x => h('button', {type: 'button', class: 'sty' + (styleOf(s, s.engine).id === x.id ? ' on' : ''), onclick: () => { s.style[s.engine] = x.id; save('style'); strips(); sums(); }}, h('div', {class: 'pic'}, sample(x) ? h('img', {src: sample(x), alt: '', loading: 'lazy'}) : icon('brush', 22)), x.name)));
+  const sums = () => { const j = jobSetup(); const refList = Array.isArray(app.s.draft?.refs) ? app.s.draft.refs : []; sum.textContent = [ENGINE_NAMES[j.engine], j.conn.model || (j.engine === 'comfy' || j.engine === 'sdwebui' ? '当前模型' : '没选模型'), j.style.name, refList.length ? `垫图 ${refList.length} 张` : ''].filter(Boolean).join(' · '); };
+  const strips = () => strip.replaceChildren(...stylesFor(s, s.engine).map(x => h('button', {type: 'button', class: 'sty' + (styleOf(s, s.engine).id === x.id ? ' on' : ''), onclick: () => { s.style[s.engine] = x.id; save('style'); again1(); }}, h('div', {class: 'pic'}, sample(x) ? h('img', {src: sample(x), alt: '', loading: 'lazy'}) : icon('brush', 22)), x.name)));
   d.cast = d.cast.filter(id => here.some(c => c.id === id));
   people.append(...here.map(c => h('button', {type: 'button', class: 'chip' + (d.cast.includes(c.id) ? ' on' : ''), onclick: e => { d.cast = d.cast.includes(c.id) ? d.cast.filter(x => x !== c.id) : [...d.cast, c.id]; e.target.classList.toggle('on'); save('draft'); }}, c.name)));
-  const center = () => { const on1 = strip.querySelector('.on'); if (on1) strip.scrollLeft = on1.offsetLeft - strip.offsetLeft - strip.clientWidth / 2 + 42; }, again1 = () => { strips(); sums(); center(); };
-  left.append(field('画面', idea), toggle(d, 'polish', '让提示词模型补全画面', {what: 'draft', hint: '关掉就把上面的话原样发出去，适合自己会写提示词的时候'}), here.length ? field('谁出场', people) : '', field('引擎', engineSeg(s.engine, e => { s.engine = e; save('engine'); again1(); })), field('画风', strip),
+  const refsUI = refEditor({
+    refs: () => (app.s.draft.refs = Array.isArray(app.s.draft.refs) ? app.s.draft.refs : []),
+    session: draftRefSession,
+    getEngine: () => app.s.engine,
+    getStyleId: () => styleOf(app.s, app.s.engine).id,
+    onChange: () => { save('draft'); syncIdeaHint(); sums(); },
+    onPickNoneStyle: () => { if (stylesFor(app.s, app.s.engine).some(x => x.id === 'none')) { app.s.style[app.s.engine] = 'none'; save('style'); again1(); } },
+  });
+  const unsubSummary = draftRefSession.subscribe(() => { if (refsUI.isConnected) { syncIdeaHint(); sums(); } });
+  ui.refCleanup = () => { refsUI.destroy(); unsubSummary(); };
+  const center = () => { const on1 = strip.querySelector('.on'); if (on1) strip.scrollLeft = on1.offsetLeft - strip.offsetLeft - strip.clientWidth / 2 + 42; };
+  const again1 = () => { strips(); sums(); refsUI.refresh(); syncIdeaHint(); center(); };
+  ui.refreshRefs = () => { if (refsUI.isConnected) { refsUI.refresh(); syncIdeaHint(); sums(); } };
+  left.append(field('画面', idea), toggle(d, 'polish', '让提示词模型补全画面', {what: 'draft', hint: '关掉就把上面的话原样发出去，适合自己会写提示词或精确改图的时候'}),
+    field('垫图 / 图生图参考（Banana / GPT）', refsUI),
+    here.length ? field('谁出场', people) : '', field('引擎', engineSeg(s.engine, e => { s.engine = e; save('engine'); again1(); })), field('画风', strip),
     h('div', {class: 'grid2'}, field('画幅', segOf(d, 'aspect', [['auto', '自动'], ['portrait', shape('portrait')], ['landscape', shape('landscape')], ['square', shape('square')]], {what: 'draft'})), field('张数', stepper(d, 'count', 1, 4, ' 张'))),
-    h('div', {class: 'bar'}, btn('先看看会发出去什么', {icon: 'eye', small: true, onclick: async () => showPrompt(await shotOf())})),
+    h('div', {class: 'bar'}, btn('先看看会发出去什么', {icon: 'eye', small: true, onclick: async () => {
+      const snap = freezeDrawSnap(false);
+      const shot = await shotOf(snap);
+      await showPrompt(shot, null, snap);
+    }})),
     h('div', {class: 'foot'}, btn('开画', {icon: 'pencil', kind: 'main go title', onclick: async () => {
-      const snap = {count: Math.max(1, Math.min(4, Math.round(Number(d.count) || 1))), engine: s.engine, style: s.style[s.engine], aspect: d.aspect};
-      const shot = await shotOf();
-      for (let i = 0; i < snap.count; i++) shoot(shot, snap);
+      const snap = freezeDrawSnap(true);
+      const shot = await shotOf(snap);
+      for (let i = 0; i < snap.count; i++) shoot(shot, {setup: snap.setup, aspect: snap.aspect});
     }}), sum));
-  async function shotOf() {
-    if (!d.idea.trim()) throw Error('先写想画什么'); const cast = here.filter(c => d.cast.includes(c.id));
-    if (!d.polish) return {title: d.idea.trim().slice(0, 12), aspect: d.aspect, scene: d.idea.trim(), tags: d.idea.trim(), people: cast.map(c => ({name: c.name, act: '', tags: '', at: ''}))};
-    const reply = await ask(s, ideaMessages({idea: d.idea + (cast.length ? `\n出场的人：${cast.map(c => c.name).join('、')}` : ''), cast: cast.length ? cast : here, writer: s.writer, aspect: d.aspect}));
-    const shot = readPlan(reply).shots[0]; if (!shot) throw Error('提示词模型没有给出画面，再试一次'); return shot;
+  function freezeDrawSnap(strictKey) {
+    if (draftRefSession.pending > 0) throw Error('参考图还在上传中，请等上传完成后再继续');
+    const curS = app.s, curD = curS.draft, curHere = castHere();
+    if (!String(curD.idea || '').trim()) throw Error('先写想画什么');
+    const setup = jobSetup({engine: curS.engine, style: curS.style[curS.engine], cast: curHere, strictKey});
+    const refs = normalizeRefs(curD.refs);
+    for (const r of refs) if (isPictureDeleted(r.path)) throw Error('草稿里有已删除的参考图，请重新选择后再继续');
+    return {
+      count: Math.max(1, Math.min(4, Math.round(Number(curD.count) || 1))),
+      aspect: curD.aspect,
+      idea: curD.idea.trim(),
+      polish: !!curD.polish,
+      setup,
+      writer: structuredClone(curS.writer),
+      settingsSnap: curS,
+      here: structuredClone(curHere),
+      selectedCast: structuredClone(curHere.filter(c => curD.cast.includes(c.id))),
+      refs,
+      supportsRefs: setup.engine === 'banana' || setup.engine === 'gpt',
+    };
+  }
+  async function shotOf(snap) {
+    const activeRefs = snap.supportsRefs ? snap.refs : [];
+    if (!snap.polish) {
+      return {
+        title: snap.idea.slice(0, 12), aspect: snap.aspect, scene: snap.idea, tags: snap.idea,
+        people: snap.selectedCast.map(c => ({name: c.name, act: '', tags: '', at: ''})),
+        ...(activeRefs.length ? {refs: structuredClone(activeRefs)} : {}),
+      };
+    }
+    const reply = await ask(snap.settingsSnap, ideaMessages({
+      idea: snap.idea + (snap.selectedCast.length ? `\n出场的人：${snap.selectedCast.map(c => c.name).join('、')}` : ''),
+      cast: snap.selectedCast.length ? snap.selectedCast : snap.here,
+      requiredCast: snap.selectedCast,
+      writer: snap.writer,
+      aspect: snap.aspect,
+      refs: activeRefs,
+    }));
+    if (currentSettingsEpoch() !== snap.setup.settingsVer) throw Error('设置已更换，已取消本次提交，请重新点击');
+    if (cardKey() !== snap.setup.card) throw Error('角色卡已切换，已取消本次提交，请重新点击');
+    for (const r of activeRefs) if (isPictureDeleted(r.path)) throw Error('等待提示词期间参考图已被删除，已取消本次提交');
+    const shot = readPlan(reply, {maxShots: 1, aspect: snap.aspect}).shots[0];
+    if (!shot) throw Error('提示词模型没有给出画面，再试一次');
+    // 补全模式下若用户明确勾选了角色，确保不会因模型漏写 people 而静默丢掉角色参考图。
+    if (snap.selectedCast.length) {
+      const existing = shot.people ||= [];
+      for (const c of snap.selectedCast) {
+        if (existing.length >= 4) break;
+        if (!existing.some(p => castOf([c], p.name))) existing.push({name: c.name, act: '', tags: '', at: ''});
+      }
+    }
+    if (activeRefs.length) {
+      shot.refs = structuredClone(activeRefs);
+      if (snap.aspect === 'auto' && activeRefs.some(r => r.role === 'edit' || r.role === 'compose')) shot.aspect = 'auto';
+    }
+    return shot;
   }
   again1(); table(right); setTimeout(center, 30);
   ui.right = right;
 }
 function shoot(shot, over = {}) {
-  const item = {state: 'wait', shot, abort: new AbortController(), since: Date.now(), engine: over.engine || app.s.engine, style: over.style || app.s.style[over.engine || app.s.engine], aspect: over.aspect || app.s.draft.aspect};
+  const frozenShot = structuredClone(shot);
+  const setup = over.setup ? structuredClone(over.setup) : null;
+  const resolvedRefs = Array.isArray(over.resolvedRefs) ? structuredClone(over.resolvedRefs) : null;
+  const engine = setup?.engine || over.engine || app.s.engine;
+  const style = setup?.style?.id || over.style || app.s.style[engine];
+  const item = {state: 'wait', shot: frozenShot, abort: new AbortController(), since: Date.now(), engine, style, aspect: over.aspect || app.s.draft.aspect};
   ui.table.unshift(item);
   // 裁剪到 40 条时只移除已完成或失败的旧项，绝不丢弃仍在排队/生成中的任务。
   while (ui.table.length > 40) {
@@ -89,13 +191,17 @@ function shoot(shot, over = {}) {
   }
   ui.show = 0;
   const paintTable = () => { if (ui.right?.isConnected) table(ui.right); }; paintTable();
-  paint({shot, engine: item.engine, style: item.style, aspect: item.aspect, signal: item.abort.signal, onState: x => { item.state = x; paintTable(); }}).then(pic => { item.pic = pic; item.state = 'done'; }, e => { item.state = 'error'; item.error = item.abort.signal.aborted ? '已停下' : e.message; if (e.made) item.made = e.made; }).finally(paintTable);
+  paint({shot: frozenShot, setup, resolvedRefs, engine: item.engine, style: item.style, aspect: item.aspect, signal: item.abort.signal, onState: x => { item.state = x; paintTable(); }}).then(pic => { item.pic = pic; item.state = 'done'; }, e => { item.state = 'error'; item.error = item.abort.signal.aborted ? '已停下' : e.message; if (e.made) item.made = e.made; }).finally(paintTable);
 }
 function table(box) {
   const t = ui.table, now = t[ui.show]; if (!now) { box.replaceChildren(h('div', {class: 'empty'}, pegs(), h('h2', {}, '这里放画好的图'), h('p', {}, '每张都会存进酒馆，也能在「画廊」里找到。'))); return; }
   const waiting = x => h('div', {class: 'wait'}, x.state === 'error' ? [icon('x', 24), h('span', {class: 'err'}, '没画成')] : [icon('pencil', 26), {wait: '排队', draw: '正在画', save: '存图'}[x.state]]), pics = t.filter(x => x.pic).map(x => x.pic);
-  box.replaceChildren(now.pic ? h('div', {class: 'frame'}, h('img', {src: now.pic.path, alt: now.pic.title, referrerpolicy: 'no-referrer', onclick: () => lightbox(pics, pics.indexOf(now.pic), {onremove: p => { ui.table = ui.table.filter(x => x.pic !== p); ui.show = 0; table(box); }})})) : h('div', {class: 'empty'}, waiting(now), now.error && h('p', {class: 'err'}, now.error), now.state !== 'error' && btn('停下', {icon: 'stop', small: true, onclick: () => now.abort.abort()})),
-    h('div', {class: 'bar', style: 'justify-content:center'}, now.pic && [btn('再来一张', {icon: 'redo', small: true, onclick: () => shoot(now.shot, {engine: now.pic.engine, style: now.pic.style, aspect: now.aspect})}), btn('看提示词', {icon: 'eye', small: true, onclick: () => showPrompt(now.shot, now.pic)}), btn('用作角色参考图', {icon: 'person', small: true, onclick: e => castMenu(e.currentTarget, now.pic.path)}), btn('放进聊天', {icon: 'chat', small: true, onclick: () => toChat(now)}), btn('下载', {icon: 'down', small: true, onclick: () => download(now.pic.path, now.pic.path.split('/').at(-1))})]),
+  const useAsEdit = p => { addDraftEditRef(p.path); ui.refreshRefs?.(); };
+  box.replaceChildren(now.pic ? h('div', {class: 'frame'}, h('img', {src: now.pic.path, alt: now.pic.title, referrerpolicy: 'no-referrer', onclick: () => lightbox(pics, pics.indexOf(now.pic), {onremove: p => { ui.table = ui.table.filter(x => x.pic !== p); ui.show = 0; table(box); }, onedit: useAsEdit})})) : h('div', {class: 'empty'}, waiting(now), now.error && h('p', {class: 'err'}, now.error), now.state !== 'error' && btn('停下', {icon: 'stop', small: true, onclick: () => now.abort.abort()})),
+    h('div', {class: 'bar', style: 'justify-content:center'}, now.pic && [btn('再来一张', {icon: 'redo', small: true, onclick: () => {
+      if (now.lostRef || (now.shot?.refs || []).some(r => isPictureDeleted(r?.path))) throw Error('原任务依赖的参考图已被删除，请重新选择参考图后再画');
+      shoot(now.shot, {engine: now.pic.engine, style: now.pic.style, aspect: now.aspect});
+    }}), btn('以此图改图', {icon: 'frames', small: true, onclick: () => useAsEdit(now.pic)}), btn('看提示词', {icon: 'eye', small: true, onclick: () => showPrompt(now.shot, now.pic)}), btn('用作角色参考图', {icon: 'person', small: true, onclick: e => castMenu(e.currentTarget, now.pic.path)}), btn('放进聊天', {icon: 'chat', small: true, onclick: () => toChat(now)}), btn('下载', {icon: 'down', small: true, onclick: () => download(now.pic.path, now.pic.path.split('/').at(-1))})]),
     t.length > 1 ? h('div', {class: 'rack'}, t.map((x, i) => h('button', {type: 'button', class: i === ui.show ? 'on' : '', 'aria-label': x.shot.title, onclick: () => { ui.show = i; table(box); }}, x.pic ? h('img', {src: x.pic.path, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer'}) : waiting(x)))) : '');
 }
 const castMenu = (at, path) => { const list = castHere(); if (!list.length) return say('还没有角色，先到「角色」里加一个'); popup(at, list.slice(0, 30).map(c => ({icon: 'person', label: c.name, run: () => { c.ref = path; c.useRef = true; save('cast'); say(`这张图成了「${c.name}」的参考图`, 'success'); }}))); };
@@ -104,18 +210,62 @@ async function toChat(item) {
   await appendManualShot(item.shot, item.pic);
   say('放到最后一楼了', 'success');
 }
-function showPrompt(shot, pic = null) {
+async function showPrompt(shot, pic = null, snap = null) {
   if (pic) {
     slip('实际发送的提示词', [
-      note(`${picLabel(pic)}${pic.model ? ' · ' + pic.model : ''}${pic.w ? ` · ${pic.w}×${pic.h}` : ''}`),
+      note(`${picLabel(pic)}${pic.model ? ' · ' + pic.model : ''}${pic.w ? ` · ${pic.w}×${pic.h}` : ''}${pic.refCount ? ` · 参考图 ${pic.refCount} 张` : ''}`),
       field('提示词', h('pre', {}, pic.prompt || '（未记录）')),
       pic.negative && field('负面', h('pre', {}, pic.negative)),
       pic.seed != null && field('种子', h('pre', {}, String(pic.seed))),
     ], [btn('复制', {icon: 'copy', onclick: () => copyText([pic.prompt, pic.negative && '负面：' + pic.negative, pic.seed != null && '种子：' + pic.seed].filter(Boolean).join('\n\n')).then(() => say('复制好了', 'success'))})]);
     return;
   }
-  const j = jobSetup(), p = prepare({...j, shot, aspect: app.s.draft.aspect});
-  slip('会发出去的内容', [note(`${ENGINE_NAMES[j.engine]} · ${j.conn.model || ''} · ${p.aspect === 'landscape' ? '横图' : p.aspect === 'square' ? '方图' : '竖图'}`), field('提示词', h('pre', {}, p.prompt)), ...(p.characters || []).map((c, i) => field(`人物 ${i + 1}`, h('pre', {}, c.prompt))), p.negative && field('负面', h('pre', {}, p.negative)), p.params && field('参数', h('pre', {}, JSON.stringify(p.params, null, 1)))], api => [btn('复制', {icon: 'copy', onclick: () => copyText([p.prompt, ...(p.characters || []).map(c => '| ' + c.prompt), p.negative && '负面：' + p.negative].filter(Boolean).join('\n')).then(() => say('复制好了', 'success'))}), h('span', {class: 'gap'}), btn('就这样画', {icon: 'pencil', kind: 'main', onclick: () => { api.close(); shoot(shot); }})]);
+  const j = snap?.setup ? structuredClone(snap.setup) : jobSetup(), aspect = snap?.aspect ?? app.s.draft.aspect;
+  let resolvedRefs = [], missing = [];
+  if (j.engine === 'banana' || j.engine === 'gpt') {
+    const res = await refsOf(shot, j.cast);
+    resolvedRefs = res.refs;
+    missing = res.missing;
+    if (currentSettingsEpoch() !== j.settingsVer) throw Error('设置已更换，预览已取消');
+    if (cardKey() !== j.card) throw Error('角色卡已切换，预览已取消');
+  }
+  const p = prepare({...j, shot, refs: resolvedRefs, aspect});
+  const missingNote = missing.length ? note(`以下角色参考图无法加载，本次将按文字外貌绘制：${missing.join('、')}`, 'warn') : '';
+  const refBlock = p.refs?.length ? field(`附带参考图（${p.refs.length} 张，按实际发送顺序编号）`, h('div', {class: 'ref-preview'}, p.refs.map((r, i) => h('figure', {}, h('img', {src: r.path, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer'}), h('figcaption', {}, `图 ${i + 1} · ${r.kind === 'cast' ? `角色 ${r.name}` : (REF_ROLE_NAMES[r.role] || '参考图')}`))))) : '';
+  let offImport = null, offChat = null, offRemove = null;
+  const s = slip('会发出去的内容', [
+    note(`${ENGINE_NAMES[j.engine]} · ${j.conn.model || ''} · ${p.aspect === 'landscape' ? '横图' : p.aspect === 'square' ? '方图' : '竖图'}${p.refs?.length ? ` · 参考图 ${p.refs.length} 张` : ''}`),
+    missingNote,
+    refBlock,
+    field('提示词', h('pre', {}, p.prompt)),
+    ...(p.characters || []).map((c, i) => field(`人物 ${i + 1}`, h('pre', {}, c.prompt))),
+    p.negative && field('负面', h('pre', {}, p.negative)),
+    p.params && field('参数', h('pre', {}, JSON.stringify(p.params, null, 1))),
+  ], api => [
+    btn('复制', {icon: 'copy', onclick: () => copyText([p.prompt, ...(p.characters || []).map(c => '| ' + c.prompt), p.negative && '负面：' + p.negative].filter(Boolean).join('\n')).then(() => say('复制好了', 'success'))}),
+    h('span', {class: 'gap'}),
+    btn('就这样画', {icon: 'pencil', kind: 'main', onclick: () => {
+      if (currentSettingsEpoch() !== j.settingsVer) { api.close(); throw Error('设置已更换，请重新预览后再画'); }
+      if (cardKey() !== j.card) { api.close(); throw Error('角色卡已切换，请重新预览后再画'); }
+      for (const r of resolvedRefs) if (r.kind === 'ref' && isPictureDeleted(r.path)) { api.close(); throw Error('参考图已被删除，请重新选择后再画'); }
+      const slot = connSlot(j.engine, j.conn);
+      const liveConn = app.s.conns[j.engine]?.list?.find(x => x.id === j.conn.id);
+      if (!liveConn || liveConn.url !== j.conn.url || liveConn.model !== j.conn.model || liveConn.via !== j.conn.via) {
+        api.close(); throw Error('接口配置已改动，请重新预览后再画');
+      }
+      const liveKey = keyOf(app.s, slot, {strict: 'throw'});
+      const frozenSetup = {...j, key: liveKey};
+      api.close();
+      shoot(shot, {setup: frozenSetup, resolvedRefs, aspect});
+    }}),
+  ], {
+    onclose: () => { offImport?.(); offChat?.(); offRemove?.(); },
+  });
+  offImport = on('settings', k => { if (k === 'import') { s.close(); say('设置已更换，已关闭旧提示词预览', 'info'); } });
+  offChat = on('chat-changed', () => { if (cardKey() !== j.card) { s.close(); say('角色卡已切换，已关闭旧提示词预览', 'info'); } });
+  offRemove = on('picture-removed', removedPath => {
+    if (resolvedRefs.some(r => r.path === removedPath)) { s.close(); say('预览里的参考图已被删除，已关闭旧预览', 'warning'); }
+  });
 }
 
 // ---------- 画风 ----------
@@ -294,7 +444,7 @@ function wallPage(page) {
     count.textContent = all.length + ' 张';
     foot.replaceChildren();
     if (!all.length) return wall.replaceChildren(h('div', {class: 'empty', style: 'column-span:all'}, pegs(), h('p', {}, '还没有图。到「出图」画一张，或者点楼层右上角的场记板。')));
-    wall.replaceChildren(...all.slice(0, most).map((p, i) => h('button', {type: 'button', title: `${p.title || ''}\n${picLabel(p)}`, onclick: () => lightbox(all, i)}, h('img', {src: p.path, alt: p.title || '图', loading: 'lazy', referrerpolicy: 'no-referrer', width: p.w || null, height: p.h || null}))));
+    wall.replaceChildren(...all.slice(0, most).map((p, i) => h('button', {type: 'button', title: `${p.title || ''}\n${picLabel(p)}`, onclick: () => lightbox(all, i, {onedit: pic => { addDraftEditRef(pic.path); openBook('draw'); }})}, h('img', {src: p.path, alt: p.title || '图', loading: 'lazy', referrerpolicy: 'no-referrer', width: p.w || null, height: p.h || null}))));
     if (all.length > most) foot.replaceChildren(btn('再显示一些', {onclick: () => { most += 60; fill(); }}));
   };
   fill();

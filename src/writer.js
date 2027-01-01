@@ -3,7 +3,7 @@
 import {customRequest, listModels, tavernProfileRequest} from './core/llm.js';
 import {squeeze} from './anchor.js';
 import {ctx, tavernFetch} from './tavern.js';
-import {keyOf} from './settings.js';
+import {keyOf, normalizeRefs, REF_ROLE_NAMES} from './settings.js';
 
 const PROSE_RULE = `【scene 和 act：给 GPT、Banana 看的英文句子】
 · scene 只写环境：地点、时间、天气、光从哪来、镜头远近和角度、画面里的关键物件。30～60 个英文词。
@@ -49,10 +49,37 @@ ${aspect === 'auto' ? '· 单人、全身、竖向动作用 portrait；两人以
   return [{role: 'system', content: parts.join('\n\n')}, {role: 'user', content: user}];
 }
 
-/** 一句中文想法 → 一个完整画面（「出图」页用）。 */
-export function ideaMessages({idea, cast = [], writer = {}, aspect = 'auto'}) {
+/** 一句中文想法 → 一个完整画面（「出图」页用）。带参考图时告知改图/构图/画风用途，避免乱编无关场景和手写冲突编号。 */
+export function ideaMessages({idea, cast = [], writer = {}, aspect = 'auto', refs = [], requiredCast = []}) {
   const [system] = planMessages({text: '', count: 1, cast, writer, aspect, addCast: false});
-  return [{role: 'system', content: system.content.replace('读一段已经写好的正文，按要求整理成 JSON。不续写、不改写正文。', '用户用几句话说了想要的画面，把它补全成一个可以直接画的镜头，整理成 JSON。用户说到的都要画出来，没说的按常理补。')}, {role: 'user', content: `【想画的画面】\n${idea}\n\n（shots 恰好写 1 个，anchor 留空。）`}];
+  const refList = normalizeRefs(refs);
+  const hasEdit = refList.some(r => r.role === 'edit');
+  const hasStyle = refList.some(r => r.role === 'style');
+  const reqNames = requiredCast.map(c => c?.name || c).filter(Boolean);
+  let sys = system.content.replace(
+    '读一段已经写好的正文，按要求整理成 JSON。不续写、不改写正文。',
+    hasEdit
+      ? '用户附带了「改图底图」并给出了修改想法，请按要求整理成可直接用于改图的 JSON。重点用英文准确写出需要修改和保留的画面内容，不要凭空编造与底图无关的整套新场景或多余人物。'
+      : '用户用几句话说了想要的画面，把它补全成一个可以直接画的镜头，整理成 JSON。用户说到的都要画出来，没说的按常理补。',
+  );
+  if (refList.length) {
+    const extraRules = ['【已附带图生图参考图】'];
+    if (hasEdit) {
+      extraRules.push(reqNames.length
+        ? `· 用户已上传「改图底图」并明确指定出场角色（${reqNames.join('、')}）：people 必须保留这些角色；scene 重点写要修改和保留的细节，不要凭空新增未提到的无关场景或人物。`
+        : '· 用户已上传「改图底图」：scene 用英文清楚写出要修改的细节和需要保留的部分，不要编造与底图无关的新人物或整套新场景；用户没要求新增或改动人物时，people 可留空数组 []。');
+    }
+    if (hasStyle) extraRules.push('· 用户已上传「画风参考」：不要在 scene / tags 里写入会与画风参考冲突的画风词。');
+    if (!hasEdit) extraRules.push('· 结合用户附带的构图/综合参考图及其说明来组织画面描述。');
+    extraRules.push('· 不要在 scene 或 act 里手写 "image 1"、"图1" 等参考图编号，编号会由插件按最终发图顺序自动添加。');
+    sys += '\n\n' + extraRules.join('\n');
+  } else if (reqNames.length) {
+    sys += `\n\n【必须出场的角色】people 中必须包含：${reqNames.join('、')}。`;
+  }
+  const refNote = refList.length
+    ? `\n\n【已附带参考图（用途说明，请勿手写编号）】\n${refList.map(r => `- ${REF_ROLE_NAMES[r.role] || '参考图'}${r.note ? `（说明：${r.note}）` : ''}`).join('\n')}`
+    : '';
+  return [{role: 'system', content: sys}, {role: 'user', content: `【想画的画面】\n${idea}${refNote}\n\n（shots 恰好写 1 个，anchor 留空。）`}];
 }
 
 /** 模型偶尔会包代码块、多写一句、漏个逗号，尽量读出来。repaired=true 表示经过截断修补。 */

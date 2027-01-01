@@ -58,14 +58,12 @@ function start() {
       applyInline(); messageButton(); renderAll();
     }
   });
-  on('picture-removed', path => {
-    let castChanged = false;
-    for (const r of app.s.cast || []) if (r.ref === path) { r.ref = null; castChanged = true; }
-    if (castChanged) save('cast');
-    purgePictureFromChat(path);
+  on('picture-removed', ev => {
+    const path = typeof ev === 'string' ? ev : ev?.path;
+    if (path) purgePictureFromChat(path);
     renderAll();
   });
-  on('message', syncBusy); on('queue', syncBusy); on('need-voice', needVoice); on('open', ({tab}) => openBook(tab));
+  on('message', syncBusy); on('queue', syncBusy); on('need-voice', needVoice); on('open', ({tab, more}) => openBook(tab, more));
   renderAll(); globalThis.huawaiyin = {open: openBook, close: closeBook, version: __VERSION__};
 }
 const boot = () => { try { start(); } catch (error) { console.error('[画外音] 没能启动', error); say('画外音没能启动：' + error.message, 'error'); } };
