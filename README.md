@@ -12,7 +12,7 @@
 https://github.com/BloodYi/st-huawaiyin
 ```
 
-打开面板有三种办法：点页面边上的悬浮球；点输入框左边的魔棒菜单，选「画外音」；输入 `/画外音`。
+打开面板有三种办法：点页面边上的悬浮球「小樱」，她会放出小樱的魔法阵再打开面板，点一下屏幕可以跳过；点输入框左边的魔棒菜单，选「画外音」；输入 `/画外音`。
 
 ## 第一次用
 
@@ -135,6 +135,10 @@ export default {
 
 同一套界面，换成底部标签。深浅色可以跟随酒馆，也可以固定。
 
+## 悬浮球
+
+可以拖到屏幕两边。后台在写提示词或出图时，她身边会有一圈小魔法阵在转。「设置 → 外观」里能换成自己的图，也能关掉。手机或电脑开了「减少动态效果」时，不放魔法阵，直接打开面板。
+
 ![手机界面](docs/phone.webp)
 
 ## 从 PG 小手机搬过来
@@ -170,4 +174,4 @@ npm run build   # src/ 打包成 index.js
 - 做之前看过这些插件的思路，没有使用它们的代码和预设：[st-chatu8 智绘姬](https://github.com/damoshen123/st-chatu8)、Meow-Text-to-Image、ST-BaiBai-Image、ST-ImageProviderExtensions、SillyTavern-ComfyUI-Lora-TextToImage、st-novelai-imagegen。
 - `src/vendor/fflate.js` 是 [fflate](https://github.com/101arrowz/fflate)（MIT），许可全文在 `src/vendor/fflate-license.txt`。
 - 标题字体是[得意黑](https://github.com/atelier-anchor/smiley-sans)的子集（SIL OFL 1.1），许可全文在 `assets/title-license.txt`。
-- 画风示例图都是测试时用 AI 生成的虚构人物。
+- 画风示例图都是测试时用 AI 生成的虚构人物。悬浮球默认形象为百变小樱（木之本樱）Q 版样式，点开时附带小樱的星之魔法阵。

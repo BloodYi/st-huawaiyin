@@ -1,7 +1,8 @@
 // NovelAI image client used directly from the browser (image.novelai.net allows cross-origin requests).
 // The key stays in this browser; it goes through the tavern server only for a relay that lets no web page ask it, by
 // the tavern's own /proxy/ (enableCorsProxy), or when the user wrote the relay as /proxy/….
-import {proxyAddress, reachService, tavernLogin} from './proxy-url.js';
+import {proxyAddress, reachService, tavernLogin, NO_PROXY_HERE} from './proxy-url.js';
+import {anySignal, timeoutSignal} from './signal.js';
 
 import {vibeKey, vibeParameters} from './vibes.js';
 import {unpack} from './msgpack.js';
@@ -492,7 +493,7 @@ export function relayTrouble(r, body = '') {
     : '中转连得上，但这次没收到它的回答（中转出错或超时的时候常常不带跨域头，浏览器就读不到）：再试一次，一直这样就问问中转的提供者';
   const turnOn = '在酒馆的 config.yaml 里把 enableCorsProxy 改成 true、重启酒馆，插件会自动经酒馆去连';
   if (r.state === 'blocked') return '中转开着，但它不让网页直接访问（没开跨域 CORS）。' + (r.proxy === 'off' ? turnOn
-    : ({missing: '这个酒馆没有转发功能（TauriTavern 这类 App 酒馆现在没有），', login: '酒馆开了密码登录，经酒馆转发时中转的密钥会顶掉登录，所以没走酒馆；', on: '酒馆的转发也连不上它，'}[r.proxy] || '') + '要中转自己允许跨域，问问中转的提供者');
+    : ({missing: NO_PROXY_HERE + '，', login: '酒馆开了密码登录，经酒馆转发时中转的密钥会顶掉登录，所以没走酒馆；', on: '酒馆的转发也连不上它，'}[r.proxy] || '') + '要中转自己允许跨域，问问中转的提供者');
   if (r.state === 'mixed') return '酒馆是用 https 打开的，浏览器不让它连 http:// 的中转：给中转配上 https' + (r.proxy === 'off' ? '，或者' + turnOn : '');
   if (r.state === 'loopback') return '中转地址是 127.0.0.1，指的是正在用的这台设备自己：在手机上用时，要写运行中转的那台电脑的地址';
   return `连不上中转，它没有任何回应${r.proxy === 'on' ? '，酒馆那边也连不上它' : ''}：可能关了、换了地址、证书过期，或者这台设备的网络连不到它（有的中转要挂梯子）。问问中转的提供者，或者先换回 NovelAI 官方`;
@@ -516,15 +517,14 @@ export class NovelAIClient {
   async call(path, init, host = NAI_HOST) {
     const relay = this.relay, base = relay || host, started = this.now(), key = this.key;
     const snapHeaders = init.headers ? {...init.headers} : this.headers();
-    const timeout = AbortSignal.timeout((init.method || 'GET') === 'GET' ? 30000 : 120000);
-    const combined = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+    const timeout = timeoutSignal((init.method || 'GET') === 'GET' ? 30000 : 120000), combined = anySignal(init.signal, timeout);
     const reqInit = {...init, headers: snapHeaders, signal: combined};
     let response;
     try { response = await this.fetch(this.at(base, path), reqInit); }
     catch (error) {
       if (init.signal?.aborted) throw new DOMException('已停止', 'AbortError');
       if (timeout.aborted || error?.name === 'TimeoutError') throw Error((relay ? '中转' : 'NovelAI') + ' 响应超时');
-      if (error?.name === 'AbortError') throw error;
+      if (error?.name === 'AbortError' || error?.denied) throw error;
       if (!relay) throw Error('连不上 NovelAI，请检查网络');
       // Turned down at once (a preflight refused, nobody there) it was never drawn; a GET costs nothing. Either may go again.
       response = await this.around(base, path, reqInit, (init.method || 'GET') === 'GET' || this.now() - started < 3000, snapHeaders);
@@ -544,7 +544,7 @@ export class NovelAIClient {
   /** How a relay can be asked from this page (core/proxy-url.js reachService), knocking with an empty request. */
   async reach(base, signal, snapHeaders = null) {
     const hdrs = snapHeaders || this.headers();
-    const soon = () => AbortSignal.any([AbortSignal.timeout(8000), ...(signal ? [signal] : [])]);
+    const soon = () => anySignal(timeoutSignal(8000), signal);
     const knock = url => this.fetch(url, {method: 'POST', headers: hdrs, body: '{}', signal: soon()});
     let login = false;
     const r = await reachService(base, {page: this.page, direct: (url, how) => how?.mode ? this.fetch(url, {...how, signal: soon()}) : knock(url + '/ai/generate-image'),
@@ -562,7 +562,7 @@ export class NovelAIClient {
     let response;
     try { response = await knock(); }
     catch (error) {
-      if (error?.name === 'AbortError') throw error;
+      if (error?.name === 'AbortError' || error?.denied) throw error;
       if (!relay) return {ok: false, status: 0};
       if (proxyAddress(base) || this.viaTavern.has(base)) return {ok: false, status: 0, reason: TAVERN_GONE};
       const r = await this.reach(base, signal);

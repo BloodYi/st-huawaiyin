@@ -7,7 +7,8 @@ import {isPG, pgModels, pgGenerate} from './pg-banana.js';
 //   ComfyUI: through the tavern's own ComfyUI proxy (/api/sd/comfy/…), so neither CORS nor a phone that cannot reach
 //   the computer's 127.0.0.1 gets in the way: the tavern server talks to ComfyUI. Workflows use the tavern's
 //   placeholders ("%prompt%", "%width%" …), so a workflow made for the tavern's image generation works here too.
-import {proxyAddress, noTavernProxy} from './proxy-url.js';
+import {proxyAddress, noTavernProxy, checkDenied, NO_PROXY_HERE} from './proxy-url.js';
+import {anySignal, timeoutSignal} from './signal.js';
 
 import {normalizeDisabledLoras} from './comfy-loras.js';
 import {expandChunks} from './novelai.js';
@@ -300,7 +301,7 @@ export async function gptModels({fetch = globalThis.fetch, settings, key}) {
     catch { throw Error('读不到模型列表：连不上这个接口，或者它不允许网页直接访问（CORS），酒馆代理也无法连接。也可以直接在「模型」里填模型名'); }
   }
   const raw = await response.text().catch(() => '');
-  if (relayed && noTavernProxy(raw)) throw Error('读不到模型列表：这个接口不允许网页直接访问（CORS），这个酒馆没有转发功能（TauriTavern 这类 App 酒馆现在没有）。可以直接在「模型」里填模型名');
+  if (relayed && noTavernProxy(raw)) throw Error('读不到模型列表：这个接口不允许网页直接访问（CORS），' + NO_PROXY_HERE + '。可以直接在「模型」里填模型名');
   if (!response.ok && /CORS proxy is disabled/i.test(raw)) throw Error('读不到模型列表：接口不允许跨域（CORS），酒馆代理尚未开启。请在 config.yaml 设置 enableCorsProxy: true 后重启，或直接在「模型」里填模型名');
   if (response.status === 401 || response.status === 403) throw Error('读不到模型列表：密钥不对或没有权限，先保存密钥再读');
   if (!response.ok) throw Error(`读不到模型列表（${response.status}）：这个接口可能没有模型列表，直接在「模型」里填模型名就行`);
@@ -352,11 +353,11 @@ async function gptPicture({fetch, url, signal}) {
       if (/CORS proxy is disabled/i.test(text)) throw Error('中转给的是图片链接，但浏览器打不开它（链接不允许跨域）。请在酒馆的 config.yaml 里把 enableCorsProxy 改成 true 再重启酒馆，插件会通过酒馆去取；或者请中转直接返回图片数据（b64_json）');
       throw Error(`中转给的图片链接打不开（${response.status}）`);
     }
-    if (proxy && /html/i.test(response.headers?.get('content-type') || '') && noTavernProxy(await response.clone().text().catch(() => ''))) throw Error('中转给的是图片链接，但浏览器打不开它（链接不允许跨域），这个酒馆没有转发功能（TauriTavern 这类 App 酒馆现在没有）：请中转直接返回图片数据（b64_json）');
+    if (proxy && /html/i.test(response.headers?.get('content-type') || '') && noTavernProxy(await response.clone().text().catch(() => ''))) throw Error('中转给的是图片链接，但浏览器打不开它（链接不允许跨域），' + NO_PROXY_HERE + '：请中转直接返回图片数据（b64_json）');
     return pictureBlob(response);
   };
   try { return await read(url); }
-  catch (error) { signal?.throwIfAborted(); if (error?.name === 'AbortError') throw error; }
+  catch (error) { signal?.throwIfAborted(); if (error?.name === 'AbortError' || error?.denied) throw error; }
   // Encode the entire URL: otherwise Express treats a signed CDN query as the proxy's own query and loses it.
   try { return await read('/proxy/' + encodeURIComponent(url), true); }
   catch (error) {
@@ -387,7 +388,7 @@ export async function gptGenerate({fetch = globalThis.fetch, settings, key, prom
   if (!pictures.length && needsGptReference(prompt)) throw Error(GPT_NO_REFERENCE);
   if (pictures.length && !gptTakesRefs(settings.model)) throw Error(`${settings.model} 不能带参考图：在「参数」里换成 gpt-image 模型，或者去掉参考图`);
   // The tavern's proxy sends a body on as JSON: files do not survive it.
-  if (pictures.length && proxyAddress(base)) throw Error('参考图要按文件上传，酒馆的转发（/proxy/ 开头的地址）只能转文字、带不了图：用参考图时，GPT 的接口地址要填直连的中转');
+  if (pictures.length && proxyAddress(base)) throw Error('参考图要按文件上传，经酒馆转发（/proxy/ 开头的地址）带不了图：用参考图时，GPT 的接口地址要填网页能直连的中转');
   const body = {model: settings.model, prompt, n: 1, size};
   if (dalle(settings.model)) { body.response_format = 'b64_json'; if (/dall-e-3/i.test(settings.model)) body.quality = settings.quality === 'high' ? 'hd' : 'standard'; }
   else if (settings.quality !== 'auto') body.quality = settings.quality;
@@ -397,7 +398,7 @@ export async function gptGenerate({fetch = globalThis.fetch, settings, key, prom
     signal?.throwIfAborted();
     const init = pictures.length ? {headers: {Authorization: 'Bearer ' + key}, body: editForm(payload, pictures)} : {headers: {Authorization: 'Bearer ' + key, 'Content-Type': 'application/json'}, body: JSON.stringify(payload)};
     try { return await fetch(base + (pictures.length ? '/images/edits' : '/images/generations'), {method: 'POST', ...init, signal}); }
-    catch (error) { signal?.throwIfAborted(); if (error?.name === 'AbortError') throw error; throw Error(relay ? '连不上中转：请确认地址正确、中转允许跨域（CORS）' : '连不上 OpenAI，请检查网络'); }
+    catch (error) { signal?.throwIfAborted(); if (error?.name === 'AbortError' || error?.explained) throw error; throw Error(relay ? '连不上中转：请确认地址正确、中转允许跨域（CORS）' : '连不上 OpenAI，请检查网络'); }
   };
   const read = async response => {
     try { const text = await response.text(); signal?.throwIfAborted(); return text; }
@@ -703,12 +704,11 @@ export function comfyValues(c, {prompt, negative, width, height, seed}) {
 
 /** Calls the tavern's ComfyUI proxy. headers: the tavern's request headers (CSRF token). */
 async function tavern(fetch, headers, path, body, signal) {
-  const timeout = AbortSignal.timeout(path === 'generate' ? 300000 : 25000);
-  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const timeout = timeoutSignal(path === 'generate' ? 300000 : 25000), combined = anySignal(signal, timeout);
   let response;
   try { response = await fetch('/api/sd/comfy/' + path, {method: 'POST', headers: {'Content-Type': 'application/json', ...headers}, body: JSON.stringify(body), signal: combined}); }
   catch (error) { if (signal?.aborted) throw new DOMException('已停止', 'AbortError'); if (timeout.aborted || error?.name === 'TimeoutError') throw Error('ComfyUI 响应超时'); if (error?.name === 'AbortError') throw error; throw Error('连不上酒馆服务器'); }
-  return response;
+  return checkDenied(response);
 }
 const COMFY_UNREACHABLE = /fetch failed|ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ETIMEDOUT|error sending request|connection refused|timed out/i;
 // 127.0.0.1 is the device the tavern runs on, which is the phone itself for a tavern installed on a phone.
@@ -765,7 +765,7 @@ export async function comfyCatalog({fetch = globalThis.fetch, headers = {}, url,
     if (ping.status === 404) throw Error('这个酒馆没有 ComfyUI 列表转发接口（/api/sd/comfy）');
     if (!ping.ok) throw Error(comfyDown(url));
     lists = await Promise.all(keys.map(read));
-  } catch (error) { pingError = error; }
+  } catch (error) { if (error?.denied) throw error; pingError = error; }
 
   let fallbackError;
   if (keys.some((_, i) => !lists[i])) {
@@ -825,7 +825,7 @@ async function comfyJson({fetch, url, transport, path, signal, what}) {
   let first;
   for (const way of transport === 'direct' ? ['direct', 'tavern'] : ['tavern', 'direct']) {
     try { return {data: await comfyRead({fetch, endpoint: comfyUrl(url) + path, direct: way === 'direct', signal, what}), way}; }
-    catch (error) { if (signal?.aborted || error.empty) throw error; first ??= error; }
+    catch (error) { if (signal?.aborted || error.empty || error.denied) throw error; first ??= error; }
   }
   throw first;
 }
@@ -840,12 +840,12 @@ async function comfyRead({fetch, endpoint, direct, signal, what}) {
   try { response = await fetch(direct ? endpoint : proxied, {method: 'GET', credentials: direct ? 'omit' : 'same-origin', headers: {Accept: 'application/json'}, signal: combined}); }
   catch (error) {
     clearTimeout(timer);
-    if (signal?.aborted) throw error;
+    if (signal?.aborted || error?.denied) throw error;
     throw Error(direct ? `浏览器读不到 ComfyUI 的${what}：请检查地址和跨域设置。手机不能用电脑的 127.0.0.1，可改用酒馆代理；也可手填文件名。` : `酒馆代理读不到${what}：请检查 ComfyUI 地址和连接；也可手填文件名。`);
   }
   clearTimeout(timer);
   const text = await response.text();
-  if (!direct && noTavernProxy(text)) throw Error('这个酒馆没有转发功能（TauriTavern 这类 App 酒馆现在没有）：读取方式选浏览器直连，ComfyUI 要允许跨域；也可以先手填文件名。');
+  if (!direct && noTavernProxy(text)) throw Error(NO_PROXY_HERE + '：读取方式选浏览器直连，ComfyUI 要允许跨域；也可以先手填文件名。');
   if (!response.ok) {
     if (!direct && /CORS proxy is disabled/i.test(text)) throw Error('酒馆代理尚未开启：在酒馆 config.yaml 设置 enableCorsProxy: true 后重启，或选择浏览器直连。也可以先手填文件名。');
     // ComfyUI's answer until the first workflow is saved: its folder does not exist yet. Asking another way says the same.

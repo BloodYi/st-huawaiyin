@@ -2,6 +2,7 @@
 import {NAME, normalize, connOf, connSlot, keyOf, styleOf, ENGINE_NAMES, isSafeRefPath, REF_ROLE_NAMES} from './settings.js';
 import {planRefs} from './compose.js';
 import {draw} from './engines.js';
+import {timeoutSignal} from './core/signal.js';
 import {blobToBase64, ctx, headers, imageBlob, imageDimensions, imageKind, readFileResult, saveImage, shrink, writeFile} from './tavern.js';
 
 export const app = {s: null};
@@ -71,7 +72,7 @@ export function addToGallery(pic) { gone.delete(pic.path); rows = merge([pic], r
 export const isPictureDeleted = path => typeof path === 'string' && gone.has(path);
 export async function removePicture(path) {
   let r;
-  try { r = await fetch('/api/images/delete', {method: 'POST', headers: {...headers(), 'Content-Type': 'application/json'}, body: JSON.stringify({path}), signal: AbortSignal.timeout(20000)}); }
+  try { r = await fetch('/api/images/delete', {method: 'POST', headers: {...headers(), 'Content-Type': 'application/json'}, body: JSON.stringify({path}), signal: timeoutSignal(20000)}); }
   catch { throw Error('网络异常，删不掉这张图，请稍后再试'); }
   if (!r.ok && r.status !== 404) throw Error('删不掉这张图（' + r.status + '）');
   gone.add(path);

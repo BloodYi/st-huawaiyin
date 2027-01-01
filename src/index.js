@@ -45,10 +45,11 @@ function start() {
   hear('MORE_MESSAGES_LOADED', all);
   hear('MESSAGE_DELETED', () => { player.stop(); all(); });
   hear('GENERATION_STARTED', () => applyInline());
-  // 流式输出、别的插件重新渲染楼层时，把图和波形补回去。
+  // 流式输出、别的插件重新渲染楼层时，把图和波形补回去。TauriTavern 流式时直接改文字节点，所以文字变化也要看。
   let t = 0; const dirty = new Set();
-  new MutationObserver(list => { if (app.s.on && app.s.voice.on && app.s.voice.source === 'inline') { const last = document.querySelector('#chat .mes.last_mes .mes_text') || [...document.querySelectorAll('#chat .mes .mes_text')].at(-1); if (last) hideHalfMark(last); } for (const r of list) { const mes = (r.target.nodeType === 1 ? r.target : r.target.parentElement)?.closest?.('.mes'); if (mes) dirty.add(mes); for (const n of r.addedNodes) if (n.classList?.contains('mes')) dirty.add(n); } if (dirty.size) { clearTimeout(t); t = setTimeout(() => { const ids = [...dirty].filter(m => m.isConnected).map(m => Number(m.getAttribute('mesid'))); dirty.clear(); messageButton(); ids.forEach(render); }, 180); } }).observe(document.querySelector('#chat'), {childList: true, subtree: true});
+  new MutationObserver(list => { if (app.s.on && app.s.voice.on && app.s.voice.source === 'inline') { const last = document.querySelector('#chat .mes.last_mes .mes_text') || [...document.querySelectorAll('#chat .mes .mes_text')].at(-1); if (last) hideHalfMark(last); } for (const r of list) { const mes = (r.target.nodeType === 1 ? r.target : r.target.parentElement)?.closest?.('.mes'); if (mes) dirty.add(mes); for (const n of r.addedNodes) if (n.classList?.contains('mes')) dirty.add(n); } if (dirty.size) { clearTimeout(t); t = setTimeout(() => { const ids = [...dirty].filter(m => m.isConnected).map(m => Number(m.getAttribute('mesid'))); dirty.clear(); messageButton(); ids.forEach(render); }, 180); } }).observe(document.querySelector('#chat'), {childList: true, characterData: true, subtree: true});
   document.querySelector('#chat').addEventListener('click', e => { const b = e.target.closest('.hwy-plan'); if (b) { e.stopPropagation(); messageMenu(b, Number(b.closest('.mes').getAttribute('mesid'))); } });
+  document.addEventListener('hwy-ball', syncBusy);
   document.addEventListener('hwy-render', e => typeof e.detail === 'number' ? render(e.detail) : renderAll());
   on('settings', k => {
     if (['voice', 'cast', 'import', 'key', 'keys', 'on', 'theme'].includes(k)) {

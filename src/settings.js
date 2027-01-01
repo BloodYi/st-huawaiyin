@@ -39,7 +39,7 @@ export function defaults() {
     cast: [],
     voice: {on: false, source: 'quote', auto: false, language: 'zh', engine: 'fish', conns: {}, fallback: {female: null, male: null}, volume: 1},
     save: {webp: true, folder: 'huawaiyin'},
-    look: {theme: 'auto', ball: true, at: null},
+    look: {theme: 'auto', ball: true, at: null, pic: ''},
     draft: {idea: '', polish: true, aspect: 'auto', count: 1, cast: [], refs: []},
     keysInTavern: false, keys: {},
   };
@@ -142,6 +142,7 @@ export function normalize(value) {
   s.draft.cast = cleanStrList(s.draft.cast);
   s.draft.refs = normalizeRefs(s.draft.refs);
   if (!['auto', 'light', 'dark'].includes(s.look.theme)) s.look.theme = 'auto';
+  if (!isSafeRefPath(s.look.pic)) s.look.pic = '';
   if (!VOICE_ENGINES.includes(s.voice.engine)) s.voice.engine = 'fish';
   if (!['quote', 'plan', 'inline'].includes(s.voice.source)) s.voice.source = 'quote';
   s.voice.volume = clampNum(s.voice.volume, 0, 1, 1);

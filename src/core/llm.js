@@ -6,7 +6,8 @@ import {withTimeout} from './request-timeout.js';
 // Several custom connections can be kept as presets (address, model, temperature, length), one of them in use.
 // Each preset's key lives with the other keys (core/keys.js, engine 'llm', one line per preset) and never appears in
 // settings, requests shown to the user, or error messages.
-import {proxyAddress, noTavernProxy, unauthorizedBack} from './proxy-url.js';
+import {proxyAddress, noTavernProxy, unauthorizedBack, NO_PROXY_HERE} from './proxy-url.js';
+import {anySignal, timeoutSignal} from './signal.js';
 import {ARK_HOST_RE, ARK_CODING_RE, getArkModelCatalog, getRecentModels, mergeModelCandidates} from './llm-catalog.js';
 import {normalizeExtraParams, parseExtraParams, applyExtraBody, removeBodyKey} from './extra-params.js';
 
@@ -219,17 +220,16 @@ export async function customRequest({text, key, prompt, responseLength, fetch: s
   const meta = {requestedModel: text.model};
   const finish = answer => details ? {text: answer, meta} : answer;
   const checkProxyHtml = raw => {
-    if ((viaProxy || viaTavern) && noTavernProxy(raw)) throw Error('文字模型：当前酒馆没有代理转发功能（例如 TauriTavern），请改回「浏览器直连」');
+    if ((viaProxy || viaTavern) && noTavernProxy(raw)) throw Error('文字模型：' + NO_PROXY_HERE + '，请改回「浏览器直连」');
   };
   const post = async stream => {
     const idle = new AbortController();
     let timer = 0;
     const alive = () => { clearTimeout(timer); timer = setTimeout(() => idle.abort(), stream ? TEXT_LIMITS.idle : TEXT_LIMITS.timeout); };
-    const whole = AbortSignal.timeout ? AbortSignal.timeout(TEXT_LIMITS.whole) : null;
-    const signals = [idle.signal, whole, signal].filter(Boolean);
+    const whole = timeoutSignal(TEXT_LIMITS.whole);
     alive();
     // Stopped by the user: said as such, not as too slow.
-    const late = () => signal?.aborted ? Object.assign(Error('已停止'), {name: 'AbortError'}) : tooSlow(stream, !!whole?.aborted);
+    const late = () => signal?.aborted ? Object.assign(Error('已停止'), {name: 'AbortError'}) : tooSlow(stream, whole.aborted);
     let response;
     const endpoint = viaTavern ? TAVERN_CHAT_URL : base + '/chat/completions';
     let payload;
@@ -255,10 +255,11 @@ export async function customRequest({text, key, prompt, responseLength, fetch: s
       : {'Content-Type': 'application/json', ...(key ? {Authorization: 'Bearer ' + key} : {}), ...extra.includeHeaders};
     try {
       response = await send(endpoint, {method: 'POST', headers, body: JSON.stringify(payload),
-        signal: signals.length > 1 && AbortSignal.any ? AbortSignal.any(signals) : idle.signal});
+        signal: anySignal(idle.signal, whole, signal)});
       if (viaProxy) response = unauthorizedBack(response);
     } catch (error) {
       clearTimeout(timer);
+      if (error?.denied) throw error;
       if (error?.name === 'AbortError' || error?.name === 'TimeoutError') throw late();
       if (viaTavern) throw Error('文字模型：经酒馆后端转发连不上这个接口。请确认酒馆正在运行且接口地址无误');
       if (viaProxy) throw Error('文字模型：经酒馆代理连不上这个接口。请确认酒馆正在运行、接口地址无误，且 config.yaml 里已开启 enableCorsProxy: true');
@@ -472,6 +473,7 @@ export async function listModels({text, key, onModels, onCatalog, fetch: send = 
       raw = await response.text();
     }, 60000);
   } catch (error) {
+    if (error?.denied) throw error;
     if (purpose === 'embedding' && !viaTavern) {
       const extra = await probeEmbeddingModels({base, key, viaProxy, extraHeaders, send});
       if (extra.length) return finishEmbeddingRows(extra);
@@ -487,7 +489,7 @@ export async function listModels({text, key, onModels, onCatalog, fetch: send = 
     if (viaProxy) throw Error('文字模型：经酒馆代理连不上这个接口。请确认酒馆正在运行、接口地址无误，且 config.yaml 里已开启 enableCorsProxy: true');
     throw Error('文字模型：连不上这个接口。可能是地址写错了，或者这个接口不允许网页直接访问（CORS），可以试试切换为「经酒馆后端转发」');
   }
-  if ((viaProxy || viaTavern) && noTavernProxy(raw)) throw Error('文字模型：当前酒馆没有代理转发功能（例如 TauriTavern），请改回「浏览器直连」');
+  if ((viaProxy || viaTavern) && noTavernProxy(raw)) throw Error('文字模型：' + NO_PROXY_HERE + '，请改回「浏览器直连」');
   if (!response.ok && /CORS proxy is disabled/i.test(raw)) throw failure(response.status, raw, key);
   if (viaTavern && response.status === 404) {
     const cat = fallbackCatalog();

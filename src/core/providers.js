@@ -2,6 +2,7 @@ import {parseVoiceModels, mergeVoiceModels, voiceModelId, voiceTransport} from '
 import {elevenTurboSpeech} from './eleven-dialogue.js';
 import {buildDoubaoRequest,doubaoAudio,DOUBAO_VOICES} from './doubao.js';
 import {proxyAddress, noTavernProxy, tavernLogin} from './proxy-url.js';
+import {anySignal, timeoutSignal} from './signal.js';
 import { validateKey, MULTI_KEY, keyTail, parseTextKeys } from './keys.js';
 import { languageCode } from './languages.js';
 import { TTSParameters as P, CUSTOM_NO_PROXY, FISH_PROXY_NOTE, FISH_NATIVE_REFS, FISH_API, FISH_TAURI_NOTE, FISH_PROXY_PAGE, FISH_CHANNEL_NOTE, DOUBAO_PROXY_NOTE, DOUBAO_DIRECT_NOTE, DOUBAO_RELAY_NOTE, DOUBAO_PROXY_PAGE, tauriTavern, setFishCompat, roleSpeechSpeed } from './parameters.js';
@@ -89,7 +90,7 @@ function g711(bytes,alaw){const out=new Uint8Array(bytes.length*2),v=new DataVie
 export function audioBlob(bytes,request){let format=request.format.split('_')[0];if(request.format==='pcmu_raw'||format==='ulaw'||format==='alaw'){bytes=g711(bytes,format==='alaw');format='pcm';}if(format==='pcm'){bytes=wavePCM(bytes,request.sampleRate,request.channels);format='wav';}if(!bytes.length)throw Error('语音接口没有返回音频');return new Blob([bytes],{type:({mp3:'audio/mpeg',wav:'audio/wav',pcmu:'audio/wav',opus:'audio/ogg',flac:'audio/flac'})[format]||'application/octet-stream'});}
 const limit=64*1024*1024;
 export async function limitedBytes(response){const reader=response.body?.getReader();if(!reader){const bytes=new Uint8Array(await response.arrayBuffer());if(bytes.length>limit)throw Error('单段音频过大，请缩短台词');return bytes;}const chunks=[];let size=0;try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>limit)throw Error('单段音频过大，请缩短台词');chunks.push(value);}}catch(e){await reader.cancel().catch(()=>{});throw e;}const out=new Uint8Array(size);let at=0;for(const c of chunks){out.set(c,at);at+=c.length;}return out;}
-async function fetchWithPolicy(fetcher,url,init,signal){const requestSignal=signal?AbortSignal.any([signal,AbortSignal.timeout(120000)]):AbortSignal.timeout(20000);const isProxy=!!proxyAddress(url);try{return await fetcher(url,{...init,credentials:isProxy?'same-origin':'omit',redirect:'error',referrerPolicy:'no-referrer',signal:requestSignal});}catch(e){if(signal?.aborted)throw new DOMException('已停止','AbortError');if(e.name==='TimeoutError'||requestSignal.reason?.name==='TimeoutError')throw Error('请求超时，请稍后手动重试');throw Error('无法连接语音服务，请检查网络或浏览器跨域限制');}}
+async function fetchWithPolicy(fetcher,url,init,signal){const requestSignal=signal?anySignal(signal,timeoutSignal(120000)):timeoutSignal(20000);const isProxy=!!proxyAddress(url);try{return await fetcher(url,{...init,credentials:isProxy?'same-origin':'omit',redirect:'error',referrerPolicy:'no-referrer',signal:requestSignal});}catch(e){if(signal?.aborted)throw new DOMException('已停止','AbortError');if(e.denied)throw e;if(e.name==='TimeoutError'||requestSignal.reason?.name==='TimeoutError')throw Error('请求超时，请稍后手动重试');throw Error('无法连接语音服务，请检查网络或浏览器跨域限制');}}
 function checkMini(json){const code=json.base_resp?.status_code;if(code!==undefined&&code!==0)throw Error('MiniMax 返回错误 '+code+'；请检查账户、模型与音色设置');}
 export async function decodeMini(response,request,fetcher,signal){
  const raw=new TextDecoder().decode(await limitedBytes(response));let chunks=[],last;
@@ -143,6 +144,7 @@ export async function httpError(engine,response,what='',secrets=[],relay=false){
  // 「Providing X is not supported with the 'M' model」names the field: say that plainly.
  const refused=typeof detail.message==='string'&&detail.message.match(/Providing (\S+) is not supported with the '([^']+)' model/);
  if(/CORS proxy is disabled/i.test(detail.message||''))return Error(engine==='doubao'?DOUBAO_PROXY_NOTE:'酒馆的跨域代理未开启：把 config.yaml 的 enableCorsProxy 改成 true 后重启酒馆');
+ if(engine==='doubao'&&/^Unsupported endpoint: \/proxy/i.test(detail.message||''))return Error(DOUBAO_PROXY_PAGE);
  const reason=refused?`${refused[2]} 不接受 ${refused[1]} 这一项设置`:REASONS[code]||FALLBACK[response.status]||'请求失败';
  const hide=text=>secrets.filter(k=>typeof k==='string'&&k.length>=4).reduce((t,k)=>t.split(k).join('***'),String(text)).replace(/[A-Za-z0-9_-]{24,}/g,t=>/\d/.test(t)&&/[A-Za-z]/.test(t)?'***':t);
  const said=hide([code,typeof detail.message==='string'?detail.message.slice(0,200):'',detail.param?'参数 '+detail.param:''].filter(Boolean).join('：'));
@@ -263,7 +265,7 @@ export class Providers{
   const tavern=async(target,how)=>{
    // The tavern's proxy passes JSON on and nothing else.
    if(how.body&&typeof how.body!=='string')throw Error('连不上自己的接口。这种接口收表单或文件，酒馆的转发传不了：服务开着吗？地址和端口对吗？它要自己允许跨域');
-   const relayed=await this.tavern(target,how,signal).catch(error=>{if(error?.login||signal?.aborted)throw error;return null;});if(!relayed)throw Error('连不上自己的接口：地址不对、服务没开，或者它不让网页直接访问（可以在酒馆的 config.yaml 里把 enableCorsProxy 改成 true 再重启酒馆）');
+   const relayed=await this.tavern(target,how,signal).catch(error=>{if(error?.login||error?.denied||signal?.aborted)throw error;return null;});if(!relayed)throw Error('连不上自己的接口：地址不对、服务没开，或者它不让网页直接访问（可以在酒馆的 config.yaml 里把 enableCorsProxy 改成 true 再重启酒馆）');
    return passed(relayed);};
   // A service only the tavern's proxy reaches is asked there at once from then on (while the page is open).
   const send=async(target,how=init)=>{const at=originOf(target);if(this.proxy&&at&&this.customVia.has(at))return tavern(target,how);
@@ -299,8 +301,8 @@ export class Providers{
  async tavern(url,init,signal){if(Object.keys(init?.headers||{}).some(h=>/^authorization$/i.test(h))&&await(this.behindLogin??=tavernLogin(this.fetcher,this.page)))throw Object.assign(Error(KEY_BEHIND_LOGIN),{login:true});return this.proxy(url,init,signal);}
  /** How a service is asked while it is being set up (core/custom-detect.js): quickly, with the key if there is one. */
  customTools(set){const key=this.customKey(set),headers=key?{Authorization:'Bearer '+key}:{};
-  return {direct:(url,init={})=>this.fetcher(url,{credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(init.mode?2500:6000),...init,...(init.mode?{}:{headers:{...headers,...init.headers}})}),
-   proxy:this.proxy?(url,init={})=>this.tavern(url,{method:'GET',...init,headers:{...headers,...init.headers}},AbortSignal.timeout(8000)):null};}
+  return {direct:(url,init={})=>this.fetcher(url,{credentials:'omit',referrerPolicy:'no-referrer',signal:timeoutSignal(init.mode?2500:6000),...init,...(init.mode?{}:{headers:{...headers,...init.headers}})}),
+   proxy:this.proxy?(url,init={})=>this.tavern(url,{method:'GET',...init,headers:{...headers,...init.headers}},timeoutSignal(8000)):null};}
  /** A Gradio app takes a reference audio by where it keeps it: uploaded once a page, asked again after anything failed. */
  async gradioUpload(request,audio,signal){
   const root=gradioRoot(request.url),slot=root+'|'+request.refFile;this.gradioFiles??=new Map();
@@ -332,7 +334,7 @@ export class Providers{
       const {url,init}=customInit({url:address+suffix,method:'GET',headers},listKey);
       let response=await fetchWithPolicy(this.fetcher,url,init).catch(()=>null);
       if(!response && this.proxy){
-        response=await this.tavern(url,init).catch(()=>null);
+        response=await this.tavern(url,init).catch(error=>{if(error?.denied)throw error;return null;});
         if(response && noTavernProxy(await response.clone().text().catch(()=>'')))response=null;
       }
       if(!response)throw Error((models?'模型':'音色')+'列表地址连不上');
@@ -372,9 +374,9 @@ export class Providers{
  post(request,body,signal){if(request.engine==='doubao'){const key=this.currentKey('doubao'),headers={'Content-Type':'application/json','X-Api-Resource-Id':request.resourceId,'X-Api-Request-Id':safeUuid(),...(request.appId?{'X-Api-App-Id':request.appId,'X-Api-Access-Key':key}:{'X-Api-Key':key})};if(!key)throw Error('请先填写豆包语音的 API Key');return this.fetch(request.url,{method:'POST',headers,body:JSON.stringify(body)},signal).catch(error=>{if(!/无法连接/.test(error.message)||proxyAddress(request.url))throw error;throw Error(/^https?:\/\/openspeech\.bytedance\.com\//i.test(request.url)?DOUBAO_DIRECT_NOTE:DOUBAO_RELAY_NOTE);});}
  const init={method:'POST',headers:{...this.headers(request.engine),'Content-Type':'application/json',...request.headers},body:JSON.stringify(body)};return request.viaTavern?this.viaTavern(request.url,init,signal):this.fetch(request.url,init,signal);}
  /** Fish's own /v1/tts lets no web page call it: asked through the tavern's proxy, which must be switched on. */
- async viaTavern(url,init,signal){if(!this.proxy)throw Error(FISH_PROXY_NOTE);const r=await this.proxy(url,init,signal).catch(error=>{if(signal?.aborted)throw error;throw Error('连不上酒馆的转发。'+FISH_PROXY_NOTE);});
+ async viaTavern(url,init,signal){if(!this.proxy)throw Error(FISH_PROXY_NOTE);const r=await this.proxy(url,init,signal).catch(error=>{if(signal?.aborted||error?.denied)throw error;throw Error('连不上酒馆的转发。'+FISH_PROXY_NOTE);});
   if(r.redirected||r.status===401&&/text\/html/i.test(r.headers?.get('content-type')||''))throw Object.assign(Error('酒馆转发返回了登录页面，可能是云酒馆登录失效或转发接口限制；这不是音色不存在。请先重新登录酒馆，仍失败就问酒馆的管理员'),{code:'TAVERN_AUTH',status:r.status});
-  // TauriTavern is asked all the same: once it has a /proxy/ of its own, drama-3 works there without an update.
+  // TauriTavern has a /proxy/ of its own since 2.5.0; an older one says it knows no such path.
   const none=Object.assign(Error(tauriTavern()?FISH_TAURI_NOTE:FISH_PROXY_PAGE),{code:'TAVERN_PROXY'});
   if(!r.ok){const said=await r.clone().text().catch(()=>'');if(/CORS proxy is disabled/i.test(said))throw Error(FISH_PROXY_NOTE);if(tauriTavern()&&/Unsupported endpoint/i.test(said))throw none;}
   // A tavern without the proxy (an app's tavern) answers its own page or script instead: words, not a sound (JSON is

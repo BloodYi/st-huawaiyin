@@ -3,6 +3,7 @@ import {app, emit, on, picLabel, removePicture, save} from '../app.js';
 import {ENGINES} from '../settings.js';
 import {say} from '../tavern.js';
 import {btn, copyText, download, h, icon} from './kit.js';
+import {cast, halo} from './magic.js';
 import {PANEL} from './theme.js';
 
 let host, root;
@@ -94,18 +95,23 @@ export function lightbox(pics, at = 0, {onremove, onedit, allowDelete = true} = 
 }
 
 // ---------- 悬浮球 ----------
+const ART = new URL('./assets/', import.meta.url).href, IDLE = ART + 'ball.webp', CAST = ART + 'ball-cast.webp', SIZE = 62;
 let ballResize = null;
 export function ball(onopen) {
   const r = shell(); r.querySelector('.ball')?.remove();
   if (ballResize) { removeEventListener('resize', ballResize); ballResize = null; }
   if (!app.s.on || !app.s.look.ball) return;
-  const b = h('button', {class: 'ball', type: 'button', title: '画外音', 'aria-label': '打开画外音'}, h('span', {class: 'title'}, 'V.O.')), SIZE = 46;
+  const own = app.s.look.pic, pic = (src, cls) => h('img', {src, class: cls, alt: '', draggable: 'false'});
+  const faces = own ? [pic(own, 'own')] : [pic(IDLE, 'idle'), pic(CAST, 'wink')];
+  const b = h('button', {class: 'ball', type: 'button', title: '画外音', 'aria-label': '打开画外音'}, halo(), faces);
+  faces[0].addEventListener('error', () => { if (own) { faces[0].className = 'idle'; faces[0].src = IDLE; } }, {once: true});
   const put = () => { const a = app.s.look.at || {x: 1, y: .62}; b.style.left = Math.round(6 + a.x * (innerWidth - SIZE - 12)) + 'px'; b.style.top = Math.round(6 + a.y * (innerHeight - SIZE - 12)) + 'px'; };
   let from = null, moved = false;
   b.addEventListener('pointerdown', e => { from = {x: e.clientX, y: e.clientY, l: b.offsetLeft, t: b.offsetTop}; moved = false; b.setPointerCapture(e.pointerId); });
   b.addEventListener('pointermove', e => { if (!from) return; const dx = e.clientX - from.x, dy = e.clientY - from.y; if (!moved && Math.hypot(dx, dy) < 6) return; moved = true; b.style.left = Math.max(0, Math.min(innerWidth - SIZE, from.l + dx)) + 'px'; b.style.top = Math.max(0, Math.min(innerHeight - SIZE, from.t + dy)) + 'px'; });
   const end = () => { if (!from) return; from = null; if (moved) { app.s.look.at = {x: b.offsetLeft + SIZE / 2 > innerWidth / 2 ? 1 : 0, y: Math.max(0, Math.min(1, (b.offsetTop - 6) / (innerHeight - SIZE - 12)))}; save('ball-at'); put(); } };
-  b.addEventListener('pointerup', end); b.addEventListener('pointercancel', end); b.addEventListener('click', () => { if (moved) { moved = false; return; } onopen(); });
+  b.addEventListener('pointerup', end); b.addEventListener('pointercancel', end);
+  b.addEventListener('click', () => { if (moved) { moved = false; return; } b.classList.add('away'); cast(r, {x: b.offsetLeft + SIZE / 2, y: b.offsetTop + SIZE / 2}, own && faces[0].className === 'own' ? own : CAST, () => { b.classList.remove('away'); onopen(); }); });
   ballResize = put; addEventListener('resize', put); r.append(b); put();
 }
 export const ballBusy = yes => root?.querySelector('.ball')?.classList.toggle('busy', yes);

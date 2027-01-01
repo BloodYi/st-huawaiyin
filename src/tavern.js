@@ -1,5 +1,6 @@
 // 和酒馆打交道的地方都在这里：上下文、存图、转发。
-import {proxyAddress, withProxyHeaders} from './core/proxy-url.js';
+import {proxyAddress, withProxyHeaders, noTavernProxy, tavernLogin, NO_PROXY_HERE} from './core/proxy-url.js';
+import {anySignal, timeoutSignal} from './core/signal.js';
 import {isSafeRefPath} from './settings.js';
 
 export const ctx = () => globalThis.SillyTavern?.getContext?.();
@@ -66,7 +67,7 @@ export async function saveImage(blob, {folder = 'huawaiyin', name, webp = true, 
     await bitmap(blob);
   }
   signal?.throwIfAborted?.();
-  const timeout = AbortSignal.timeout(60000), combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const timeout = timeoutSignal(60000), combined = anySignal(signal, timeout);
   let r;
   try {
     r = await fetch('/api/images/upload', {method: 'POST', headers: {...headers(), 'Content-Type': 'application/json'}, body: JSON.stringify({image: await blobToBase64(file), format: kind, ch_name: folder, filename: name}), signal: combined});
@@ -82,7 +83,7 @@ export async function saveImage(blob, {folder = 'huawaiyin', name, webp = true, 
   return outPath;
 }
 export async function imageBlob(path, {signal, maxBytes = 20 * 1024 * 1024} = {}) {
-  const timeout = AbortSignal.timeout(30000), combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const combined = anySignal(signal, timeoutSignal(30000));
   const r = await fetch(path, {signal: combined, referrerPolicy: 'no-referrer'});
   if (!r.ok) throw Error(`图片打不开（${r.status}）`);
   const len = Number(r.headers?.get?.('content-length') || 0);
@@ -106,60 +107,111 @@ async function readPrefix(response, maxBytes = 4096) {
   for (const c of chunks) { out.set(c, at); at += c.length; }
   return new TextDecoder().decode(out);
 }
-/** 已通过免费 GET 探测确认必须走酒馆转发的站点，后续 POST 直接走转发避免重复发单。 */
-const corsProxyHosts = new Set();
-/** 直接连；GET/HEAD 遇跨域时自动走酒馆转发并记录站点；非幂等 POST 禁止在结果不确定时静默二次发单。 */
-export async function reach(url, init = {}) {
-  const timeoutMs = init.timeout || 120000;
-  const noProxyFallback = !!init.noProxyFallback;
-  const timeout = AbortSignal.timeout(timeoutMs);
-  const combined = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
-  const reqInit = {...init, signal: combined};
-  delete reqInit.timeout;
-  delete reqInit.noProxyFallback;
-  const method = String(reqInit.method || 'GET').toUpperCase();
-  const isRead = method === 'GET' || method === 'HEAD';
-  const host = (() => { try { return new URL(url).host.toLowerCase(); } catch { return ''; } })();
-  const canUseProxy = !noProxyFallback && (!reqInit.body || typeof reqInit.body === 'string');
-  const sendViaProxy = async (target, label) => {
-    let r;
-    try { r = await tavernFetch(target, reqInit); }
-    catch (err2) {
-      if (init.signal?.aborted) throw new DOMException('已取消', 'AbortError');
-      if (timeout.aborted || err2?.name === 'TimeoutError') throw Error(label ? `经酒馆转发连 ${label} 超时` : '经酒馆转发请求超时');
-      throw Error(label ? `连不上 ${label}，请检查地址和网络` : '连不上酒馆转发接口，请检查酒馆连接');
-    }
-    const ct = r.headers?.get?.('content-type') || '';
-    if (!r.ok || /text\/(html|plain)/i.test(ct)) {
-      const head = await readPrefix(r);
-      if (/CORS proxy is disabled/i.test(head)) throw Error(`${label ? `连不上 ${label}：` : ''}酒馆的转发功能未开启，可在酒馆 config.yaml 里把 enableCorsProxy 改成 true 再重启酒馆`);
-      if (/<title>[^<]*Tavern/i.test(head)) throw Error(`${label ? `连不上 ${label}，` : ''}这个酒馆没有转发功能`);
-    }
-    return r;
-  };
-  if (proxyAddress(url)) return sendViaProxy(url, '');
-  if (canUseProxy && host && corsProxyHosts.has(host)) {
-    return sendViaProxy('/proxy/' + encodeURIComponent(url), host);
-  }
-  try { return await fetch(url, {...reqInit, credentials: 'omit', referrerPolicy: 'no-referrer'}); }
+/**
+ * 网页连不上、只有酒馆转发连得上的站点。记在这台设备上：重启酒馆后第一张图也直接走转发。
+ * 点「读取模型」时会重新试一次直连，能直连了就划掉。
+ */
+const VIA_TAVERN = 'huawaiyin.viaTavern.v1';
+const viaTavern = new Set((() => { try { const v = JSON.parse(globalThis.localStorage.getItem(VIA_TAVERN)); return Array.isArray(v) ? v.filter(h => typeof h === 'string' && h) : []; } catch { return []; } })());
+const keepVia = () => { try { globalThis.localStorage.setItem(VIA_TAVERN, JSON.stringify([...viaTavern].slice(-40))); } catch { /* 存不了就只在这次打开有效 */ } };
+const useTavern = host => { if (host && !viaTavern.has(host)) { viaTavern.add(host); keepVia(); } };
+const useDirect = host => { if (viaTavern.delete(host)) keepVia(); };
+
+/** 已经说清楚原因的错误：上层照原样给用户看，不再换成笼统的「连不上」。 */
+const told = (text, more) => Object.assign(Error(text), {explained: true, ...more});
+const behindLogin = label => `${label} 不让网页直接访问；这个酒馆开了密码登录，转发带不了接口的密钥。请换一个允许网页直接访问（CORS）的接口地址`;
+const cancelled = () => new DOMException('已取消', 'AbortError');
+const outright = {credentials: 'omit', referrerPolicy: 'no-referrer'};
+const orCancel = (work, signal) => !signal ? work : new Promise((done, no) => {
+  const stop = () => no(cancelled());
+  if (signal.aborted) return stop();
+  signal.addEventListener('abort', stop, {once: true});
+  work.then(done, no).finally(() => signal.removeEventListener('abort', stop));
+});
+/**
+ * 经酒馆转发。酒馆说自己没有转发、没开转发时，错误带 noProxy：请求肯定没有送出去。
+ * 地址整个编码：不然问号后面的会被酒馆丢掉，双斜杠会被酒馆前面的 nginx 并成一个。asTyped：用户自己写的 /proxy/ 地址，照他写的发（带问号、百分号的除外）。
+ */
+async function throughTavern(target, init, label, {cancel, timeout, asTyped} = {}) {
+  let r;
+  try { r = await tavernFetch('/proxy/' + (asTyped && !/[?%]/.test(target) ? target : encodeURIComponent(target)), init); }
   catch (error) {
-    if (init.signal?.aborted) throw new DOMException('已取消', 'AbortError');
-    if (timeout.aborted || error?.name === 'TimeoutError') throw Error('请求超时，请稍后手动重试');
+    if (error?.denied) throw error;
+    if (cancel?.aborted) throw cancelled();
+    if (timeout?.aborted || error?.name === 'TimeoutError') throw told(`经酒馆转发连 ${label} 超时`);
+    throw told(`连不上 ${label}，请检查地址和网络`);
+  }
+  if (!r.ok || /text\/(html|plain)/i.test(r.headers?.get?.('content-type') || '')) {
+    const head = await readPrefix(r);
+    if (/CORS proxy is disabled/i.test(head)) throw told(`连不上 ${label}：网页不能直接访问它，酒馆的转发功能又没有打开。可在酒馆 config.yaml 里把 enableCorsProxy 改成 true 再重启酒馆`, {noProxy: true});
+    if (noTavernProxy(head) || /<title>[^<]*Tavern/i.test(head)) throw told(`连不上 ${label}：网页不能直接访问它，${NO_PROXY_HERE}`, {noProxy: true});
+  }
+  return r;
+}
+
+const asking = new Map();
+/** 发图的请求没回音时，用不花钱的 GET 看看这个站点该怎么连：direct、tavern、login（酒馆要登录，转发带不了密钥）、refused（转发到了，密钥被拒）、down。 */
+function wayTo(host, probe, headers, tavernToo) {
+  const id = host + tavernToo;
+  if (!asking.has(id)) asking.set(id, (async () => {
+    const drop = r => { r.body?.cancel?.().catch(() => {}); return r.status; };
+    try { drop(await fetch(probe, {headers, signal: timeoutSignal(15000), ...outright})); return 'direct'; } catch { /* 网页连不上，再问酒馆 */ }
+    if (!tavernToo) return 'down';
+    if (headers.Authorization && await tavernLogin((...a) => fetch(...a))) return 'login';
+    // TauriTavern 第一次连新地址会弹窗等人点，所以给足时间。
+    const status = await throughTavern(probe, {headers, signal: timeoutSignal(60000)}, host).then(drop, error => { if (error.denied || error.noProxy) throw error; return 0; });
+    if (status === 401) return 'refused';
+    if (!status || status >= 500) return 'down';
+    useTavern(host);
+    return 'tavern';
+  })().finally(() => asking.delete(id)));
+  return asking.get(id);
+}
+
+/**
+ * 先直连；连不上的 GET 自动改走酒馆转发，并记住这个站点。
+ * 出图的 POST 没回音时不自动重发（说不准对方有没有收到，会重复扣费），只用 probe（同站点、不花钱的 GET 地址）查清原因，下一次就走对的路。
+ * noProxyFallback：只许直连；recheck：记过要走转发的站点也重新试直连。
+ */
+export async function reach(url, {timeout: timeoutMs = 120000, noProxyFallback = false, probe = '', recheck = false, ...init} = {}) {
+  const timeout = timeoutSignal(timeoutMs), cancel = init.signal;
+  const sent = {...init, signal: anySignal(cancel, timeout)};
+  const hostOf = u => { try { return new URL(u).host.toLowerCase(); } catch { return ''; } };
+  const raw = String(url), own = raw.startsWith('/proxy/') ? raw.slice(7) : '', typed = /^https?%3A/i.test(own) ? decodeURIComponent(own) : own;
+  const tavern = (target, label, asTyped) => throughTavern(target, sent, label, {cancel, timeout, asTyped});
+  if (own && proxyAddress('/proxy/' + typed)) return tavern(typed, hostOf(typed), typed === own);
+  const method = String(init.method || 'GET').toUpperCase(), isRead = method === 'GET' || method === 'HEAD';
+  const host = hostOf(raw), label = host || raw, canRelay = !noProxyFallback && (!init.body || typeof init.body === 'string');
+  if (canRelay && viaTavern.has(host) && !(recheck && isRead)) {
+    try { return await tavern(raw, label); }
+    catch (error) { if (!error.noProxy) throw error; useDirect(host); }
+  }
+  try { const r = await fetch(raw, {...sent, ...outright}); useDirect(host); return r; }
+  catch (error) {
+    if (cancel?.aborted) throw cancelled();
+    if (timeout.aborted || error?.name === 'TimeoutError') throw told('请求超时，请稍后手动重试');
     if (error?.name === 'AbortError') throw error;
-    const label = host || url;
-    if (!isRead || !canUseProxy) {
-      throw Error(`无法直连 ${label}（可能是跨域限制或网络中断，为避免重复扣费未自动重发；若接口不支持网页直连，请先点「读取模型」自动探测或在地址前加 /proxy/）`);
-    }
-    const r = await sendViaProxy('/proxy/' + encodeURIComponent(url), label);
-    if (host) corsProxyHosts.add(host);
+  }
+  if (isRead && canRelay) {
+    const r = await tavern(raw, label);
+    if (r.status === 401 && new Headers(init.headers).has('Authorization') && await tavernLogin((...a) => fetch(...a))) throw told(behindLogin(label));
+    if (r.status < 500 && r.status !== 401) useTavern(host);
     return r;
   }
+  if (noProxyFallback || !probe) throw told(`连不上 ${label}：请检查地址和网络，接口还要允许网页直接访问（CORS）。为避免重复扣费，没有自动重发`);
+  const {'Content-Type': skip, ...headers} = init.headers || {};
+  const way = await orCancel(wayTo(host, probe, headers, canRelay), cancel);
+  if (way === 'direct') throw told(`${label} 连得上，但这次的回答没有收到：可能是网络断了、参考图太大，或者接口出错了。为避免重复扣费，没有自动重发，稍后再试`);
+  if (way === 'tavern') throw told(`${label} 不让网页直接访问，已经改成经酒馆转发。为避免重复扣费，这次没有自动重发，再试一次就好`);
+  if (way === 'login') throw told(behindLogin(label));
+  if (way === 'refused') throw told(`${label} 不让网页直接访问，经酒馆转发又被拒绝了（401）：请检查密钥`);
+  throw told(canRelay ? `连不上 ${label}：请检查地址和网络，以及接口是不是开着` : `连不上 ${label}：带参考图时要按文件上传，酒馆的转发带不了，接口要自己允许网页直接访问（CORS）`);
 }
 
 // ---------- 画廊、设置以外的小文件（user/files） ----------
 export async function readFileResult(name) {
   try {
-    const r = await fetch('/user/files/' + name + '?t=' + Date.now(), {signal: AbortSignal.timeout(15000)});
+    const r = await fetch('/user/files/' + name + '?t=' + Date.now(), {signal: timeoutSignal(15000)});
     if (r.status === 404) return {ok: false, notFound: true, status: 404, text: null};
     if (!r.ok) return {ok: false, notFound: false, status: r.status, text: null};
     return {ok: true, notFound: false, status: r.status, text: await r.text()};
@@ -169,6 +221,6 @@ export async function readFile(name) { const r = await readFileResult(name); ret
 export async function writeFile(name, text) {
   const bytes = new TextEncoder().encode(text); let bin = '';
   for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
-  const r = await fetch('/api/files/upload', {method: 'POST', headers: {...headers(), 'Content-Type': 'application/json'}, body: JSON.stringify({name, data: btoa(bin)}), signal: AbortSignal.timeout(30000)});
+  const r = await fetch('/api/files/upload', {method: 'POST', headers: {...headers(), 'Content-Type': 'application/json'}, body: JSON.stringify({name, data: btoa(bin)}), signal: timeoutSignal(30000)});
   if (!r.ok) throw Error('存不进酒馆（' + r.status + '）');
 }

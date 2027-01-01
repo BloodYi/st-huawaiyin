@@ -4,6 +4,8 @@ import {isPG} from './core/pg-banana.js';
 import {keepOneOutput} from './core/comfy-graph.js';
 import {NovelAIClient, buildImageRequest, guardParams, relayUrl, isV5, isFree} from './core/novelai.js';
 import {redactSecrets} from './core/secrets.js';
+import {checkDenied} from './core/proxy-url.js';
+import {anySignal, timeoutSignal} from './core/signal.js';
 import {composeProse, composeNai, composeSd, aspectOf, planRefs} from './compose.js';
 import {base64ToBlob, headers, reach, tavernFetch} from './tavern.js';
 
@@ -13,12 +15,15 @@ const failText = async (r, secret = '') => { const t = await r.text().catch(() =
 const HINT = {400: '请求没被接受', 401: '密钥不对', 402: '余额不足', 403: '这把密钥没有权限', 404: '地址或模型名不对', 413: '参考图太大', 429: '请求太多或额度用完了'};
 const fail = (who, status, detail) => Object.assign(Error(`${who}：${HINT[status] || (status >= 500 ? '服务暂时出错' : '请求失败')}（${status}）${detail ? '，' + detail : ''}`), {status});
 
-/** Gemini 地址只留站点根：粘贴 …/v1、…/v1beta 都行。 */
+/** Gemini 地址只留站点根：粘贴 …/v1、…/v1beta 都行；前面带 /proxy/ 的照样经酒馆转发。 */
 export function geminiRoot(value) {
-  let u; try { u = new URL(String(value || '').trim()); } catch { throw Error('Banana 的接口地址要以 https:// 开头'); }
-  return (u.origin + u.pathname).replace(/\/+$/, '').replace(/\/models(\/.*)?$/i, '').replace(/\/(v1beta|v1alpha|v1)$/i, '');
+  const raw = String(value || '').trim(), through = raw.startsWith('/proxy/') ? '/proxy/' : '';
+  let u; try { u = new URL(raw.slice(through.length)); if (!/^https?:$/.test(u.protocol)) throw Error(); } catch { throw Error('Banana 的接口地址要以 https:// 开头（要经酒馆转发就写 /proxy/https://…）'); }
+  return through + (u.origin + u.pathname).replace(/\/+$/, '').replace(/\/models(\/.*)?$/i, '').replace(/\/(v1beta|v1alpha|v1)$/i, '');
 }
-const geminiAuth = (root, key) => GOOGLE.test(new URL(root).hostname) ? {'x-goog-api-key': key} : {Authorization: 'Bearer ' + key};
+const isGoogle = root => GOOGLE.test(new URL(root.replace(/^\/proxy\//, '')).hostname);
+const geminiModels = root => isGoogle(root) ? `${root}/v1beta/models?pageSize=1000` : `${root}/v1/models`;
+const geminiAuth = (root, key) => isGoogle(root) ? {'x-goog-api-key': key} : {Authorization: 'Bearer ' + key};
 const RATIO = {portrait: '2:3', landscape: '3:2', square: '1:1'};
 
 export function readGemini(json, secret = '') {
@@ -34,7 +39,7 @@ async function viaGemini({conn, key, prompt, refs, aspect, signal}) {
     contents: [{role: 'user', parts: [...refs.map(r => ({inlineData: {mimeType: r.type, data: r.image}})), {text: prompt}]}],
     generationConfig: {responseModalities: ['TEXT', 'IMAGE'], imageConfig: {aspectRatio: RATIO[aspect], ...(conn.size && conn.size !== '1K' ? {imageSize: conn.size} : {})}},
   };
-  const r = await reach(`${root}/v1beta/models/${encodeURIComponent(String(conn.model).replace(/^(pg:|models\/)/i, ''))}:generateContent`, {method: 'POST', headers: {'Content-Type': 'application/json', ...geminiAuth(root, key)}, body: JSON.stringify(body), signal});
+  const r = await reach(`${root}/v1beta/models/${encodeURIComponent(String(conn.model).replace(/^(pg:|models\/)/i, ''))}:generateContent`, {method: 'POST', headers: {'Content-Type': 'application/json', ...geminiAuth(root, key)}, body: JSON.stringify(body), signal, probe: geminiModels(root)});
   if (!r.ok) throw fail('Banana', r.status, await failText(r, key));
   return readGemini(await r.json(), key);
 }
@@ -61,7 +66,7 @@ async function viaChat({engine, who, conn, key, prompt, refs, aspect, signal}) {
   const base = resolvedBase(engine, conn);
   const sentPrompt = `${prompt}\nASPECT RATIO: ${RATIO[aspect]}.`;
   const content = [{type: 'text', text: sentPrompt}, ...refs.map(r => ({type: 'image_url', image_url: {url: `data:${r.type};base64,${r.image}`}}))];
-  const r = await reach(base + '/chat/completions', {method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + key}, body: JSON.stringify({model: conn.model, stream: false, modalities: ['text', 'image'], messages: [{role: 'user', content}]}), signal});
+  const r = await reach(base + '/chat/completions', {method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + key}, body: JSON.stringify({model: conn.model, stream: false, modalities: ['text', 'image'], messages: [{role: 'user', content}]}), signal, probe: base + '/models'});
   if (!r.ok) throw fail(who, r.status, await failText(r, key));
   const {url, text} = findChatImage(await r.json());
   if (!url) throw Error(`${who} 没有返回图片${text ? '，它说：' + words(text, key) : ''}`);
@@ -127,7 +132,7 @@ export async function draw(job) {
     if (conn.via === 'chat') return await viaChat({engine, who: engine === 'gpt' ? 'GPT' : 'Banana', conn, key, prompt: basePrompt, refs, aspect, signal});
     if (engine === 'banana' && conn.via === 'gemini') return {blob: await viaGemini({conn, key, prompt, refs, aspect, signal}), prompt};
     const settings = {url: resolvedBase(engine, conn), model: conn.model, quality: conn.quality || 'auto'};
-    const fetcher = isPG(conn.model) ? (u, init = {}) => reach(u, {...init, noProxyFallback: true}) : reach;
+    const fetcher = isPG(conn.model) ? (u, init = {}) => reach(u, {...init, noProxyFallback: true}) : (u, init = {}) => reach(u, {...init, probe: settings.url + '/models'});
     return {blob: await gptGenerate({fetch: fetcher, settings, key, prompt, size: gptSize(conn.model, aspect), refs, signal}), prompt};
   }
   if (engine === 'nai') {
@@ -157,8 +162,7 @@ export async function draw(job) {
 async function sd(conn, key, path, {method = 'GET', body, signal} = {}) {
   const base = String(conn.url || '').trim().replace(/\/+$/, ''); if (!/^https?:\/\//.test(base)) throw Error('SD WebUI 的地址要以 http:// 开头');
   const auth = key ? {Authorization: 'Basic ' + btoa(key)} : {};
-  const timeout = AbortSignal.timeout(method === 'GET' ? 25000 : 180000);
-  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const timeout = timeoutSignal(method === 'GET' ? 25000 : 180000), combined = anySignal(signal, timeout);
   const started = Date.now();
   let r; try { r = await fetch(base + path, {method, headers: {...(body ? {'Content-Type': 'application/json'} : {}), ...auth}, body: body && JSON.stringify(body), signal: combined, credentials: 'omit', referrerPolicy: 'no-referrer'}); }
   catch (error) {
@@ -168,7 +172,7 @@ async function sd(conn, key, path, {method = 'GET', body, signal} = {}) {
     const parsed = new URL(base);
     if (parsed.pathname && parsed.pathname !== '/') throw Error(`无法直连带子路径的 SD WebUI（${parsed.pathname}），酒馆自带转发会丢弃子路径；请给 SD WebUI 加上 --cors-allow-origins 允许直连`);
     const own = {'/sdapi/v1/txt2img': 'generate', '/sdapi/v1/sd-models': 'models', '/sdapi/v1/samplers': 'samplers'}[path];
-    r = own && await fetch('/api/sd/' + own, {method: 'POST', headers: {...headers(), 'Content-Type': 'application/json'}, body: JSON.stringify({url: base, auth: key, ...(body || {})}), signal: combined}).catch(() => null);
+    r = own && await fetch('/api/sd/' + own, {method: 'POST', headers: {...headers(), 'Content-Type': 'application/json'}, body: JSON.stringify({url: base, auth: key, ...(body || {})}), signal: combined}).then(checkDenied).catch(error => { if (error?.denied) throw error; return null; });
     if (!r) throw Error('连不上 SD WebUI：启动参数要加 --api，地址要是酒馆所在设备或这台设备能打开的');
   }
   if (!r.ok) throw fail('SD WebUI', r.status, await failText(r, key));
@@ -179,8 +183,7 @@ async function sd(conn, key, path, {method = 'GET', body, signal} = {}) {
 const IMAGE_MODEL = /image|banana|dall|imagen|flux|seedream|kolors|sd-|stable|midjourney|wan|qwen-image|grok.*imag|painter/i;
 /** {models: [{id, name}], note} */
 export async function catalog({engine, conn, key, signal}) {
-  const timeout = AbortSignal.timeout(30000);
-  const sig = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const sig = anySignal(signal, timeoutSignal(30000));
   if (engine === 'nai') {
     const sub = await naiClient(conn, key).subscription(sig).catch(e => { if (e.status === 404 && conn.url) return null; throw e; });
     if (!sub) return {models: [], note: '中转能连上，但它不提供订阅查询（无法确认是否扣点数）'};
@@ -195,18 +198,19 @@ export async function catalog({engine, conn, key, signal}) {
   }
   if (engine === 'comfy') { const c = await comfyCatalog({fetch: tavernFetch, headers: headers(), url: comfyUrl(conn.url)}); return {models: c.models.map(m => ({id: m.value, name: m.text, loader: m.loader})), samplers: c.samplers, schedulers: c.schedulers, vaes: c.vaes, note: c.warning || `连上了，${c.models.length} 个模型`}; }
   if (engine === 'sdwebui') {
-    const [models, samplers] = await Promise.all([sd(conn, key, '/sdapi/v1/sd-models', {signal: sig}), sd(conn, key, '/sdapi/v1/samplers', {signal: sig}).catch(() => [])]);
+    // 一个一个来：TauriTavern 第一次连新地址会弹窗，同时问两个就弹两个。
+    const models = await sd(conn, key, '/sdapi/v1/sd-models', {signal: sig}), samplers = await sd(conn, key, '/sdapi/v1/samplers', {signal: sig}).catch(() => []);
     return {models: models.map(m => ({id: m.title || m.value || m.model_name || String(m), name: m.model_name || m.text || m.title || String(m)})), samplers: samplers.map(x => x.name || x), note: `连上了，${models.length} 个模型`};
   }
   if (!key) throw Error('先填 API Key');
   let rows;
   if (engine === 'banana' && conn.via === 'gemini') {
-    const root = geminiRoot(conn.url), google = GOOGLE.test(new URL(root).hostname);
-    const r = await reach(google ? `${root}/v1beta/models?pageSize=1000` : `${root}/v1/models`, {headers: geminiAuth(root, key), signal: sig, timeout: 30000});
+    const root = geminiRoot(conn.url);
+    const r = await reach(geminiModels(root), {headers: geminiAuth(root, key), signal: sig, timeout: 30000, recheck: true});
     if (!r.ok) throw fail('Banana', r.status, await failText(r, key));
     const j = await r.json(); rows = (j.models || j.data || []).map(m => String(m.name || m.id || m).replace(/^models\//, ''));
   } else {
-    const r = await reach(resolvedBase(engine, conn) + '/models', {headers: {Authorization: 'Bearer ' + key}, signal: sig, timeout: 30000});
+    const r = await reach(resolvedBase(engine, conn) + '/models', {headers: {Authorization: 'Bearer ' + key}, signal: sig, timeout: 30000, recheck: true});
     if (!r.ok) throw fail(engine === 'gpt' ? 'GPT' : 'Banana', r.status, await failText(r, key));
     const j = await r.json(); rows = (j.data || j.models || []).map(m => String(m.id || m.name || m));
   }

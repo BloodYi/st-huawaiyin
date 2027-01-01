@@ -237,7 +237,7 @@ test('P1-8 & P1-9 & P2-6 & P2-12: 畸形 refs 报错、断网不二次 POST、ne
       {engine: 'gpt', conn: {via: 'images', url: 'https://pg-drop.test', model: 'pg:gemini-nano-banana-2.1'}},
     ]) {
       let postCount = 0;
-      globalThis.fetch = async () => { postCount++; throw TypeError('Failed to fetch'); };
+      globalThis.fetch = async (url, init) => { if (init?.method === 'POST') postCount++; throw TypeError('Failed to fetch'); }; // 之后查原因用的 GET 不花钱，不算
       await assert.rejects(() => draw({...cfg, key: 'k', shot: {scene: 'cat'}, style: {}, cast: [], refs: []}));
       assert.equal(postCount, 1, `${cfg.engine}/${cfg.conn.via}/${cfg.conn.model} 网络异常后绝不能二次 POST`);
     }

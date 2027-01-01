@@ -8,9 +8,25 @@ export function proxyAddress(value) {
  return raw;
 }
 
+export const NO_PROXY_HERE = '这个酒馆没有转发功能（TauriTavern 要更新到 2.5.0 或更新的版本才有）';
 /**
- * What a tavern with no /proxy/ answers (TauriTavern for now): its own page, or that it knows no such path. Told by what came back and
- * not by which tavern this is, so the day one has a proxy it simply works. A proxy passes on a service's own page too: that is not this.
+ * TauriTavern asks in a window of its own before it first connects to an address for the page; 取消 there comes back as
+ * a 500 in English. Thrown as what it is, marked denied, so no caller takes it for a broken service or asks again.
+ */
+const denied = () => Object.assign(Error('没有连接：TauriTavern 问「允许连接到自定义端点？」时选了取消。要用这个接口就再试一次，点「信任并连接」'), {denied: true, explained: true});
+export async function checkDenied(response) {
+ if (response?.status >= 500 && /Endpoint authorization cancelled by user/i.test(await response.clone().text().catch(() => ''))) throw denied();
+ return response;
+}
+/** The tavern's own chat routes say the same 取消 in two other ways: {cancelled: true} for a model list, and a request stopped though nobody here stopped it. */
+const chatDenied = (sent, url, signal) => sent.then(async response => {
+ if (/\/status$/.test(url) && response?.ok && (await response.clone().json().catch(() => null))?.cancelled === true) throw denied();
+ return response;
+}, error => { throw error?.name === 'AbortError' && !signal?.aborted ? denied() : error; });
+
+/**
+ * What a tavern with no /proxy/ answers (TauriTavern before 2.5.0): its own page, or that it knows no such path. Told by what came back and
+ * not by which tavern this is, so one that has a proxy simply works. A proxy passes on a service's own page too: that is not this.
  */
 export function noTavernProxy(text, own = globalThis.document?.title) {
  const head = String(text ?? '').slice(0, 4000);
@@ -59,7 +75,7 @@ export async function reachService(base, {direct, proxy, page = globalThis.locat
   let state = 'none';
   if (proxy) {
     try { const got = await proxyState(await proxy(base)); if (got === 'ok') return {via: 'proxy', state: 'ok', proxy: 'on'}; state = got === 'down' ? 'on' : got; }
-    catch (error) { state = error?.login ? 'login' : 'off'; }
+    catch (error) { if (error?.denied) throw error; state = error?.login ? 'login' : 'off'; }
   }
   return {via: '', proxy: state, state: mixed ? 'mixed' : open ? 'blocked' : loop && !LOOPBACK.test(page?.hostname || 'localhost') ? 'loopback' : 'down'};
 }
@@ -101,7 +117,7 @@ export function withProxyHeaders(send, tavernHeaders) {
    };
    put(tavernHeaders?.());
    put(init.headers);
-   return Promise.resolve(send(input, {...init, credentials: 'same-origin', headers: merged}, ...rest));
+   return chatDenied(Promise.resolve(send(input, {...init, credentials: 'same-origin', headers: merged}, ...rest)).then(checkDenied), raw, init.signal);
   }
   const headers = new Headers(init.headers);
   for (const [key, value] of new Headers(tavernHeaders?.()).entries()) if (!headers.has(key)) headers.set(key, value);
@@ -112,6 +128,6 @@ export function withProxyHeaders(send, tavernHeaders) {
    const bearer = headers.get('Authorization')?.match(/^Bearer\s+(.+)$/i)?.[1];
    if (bearer) { headers.delete('Authorization'); headers.set('api-key', bearer); }
   }
-  return Promise.resolve(send(input, {...init, credentials: 'same-origin', headers}, ...rest)).then(unauthorizedBack);
+  return Promise.resolve(send(input, {...init, credentials: 'same-origin', headers}, ...rest)).then(checkDenied).then(unauthorizedBack);
  };
 }
