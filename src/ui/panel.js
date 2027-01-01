@@ -18,6 +18,7 @@ import {quotaBox} from './quota.js';
 import {ball, closeAllSlips, dress, lightbox, pegs, popup, setSheetBox, shell, slip, sure, tint} from './shell.js';
 import {addDraftEditRef, createRefSession, refEditor} from './refs.js';
 import {voicePicker} from './voices.js';
+import {castPicture} from './castpic.js';
 
 const TABS = [['draw', '出图', 'pencil'], ['style', '画风', 'brush'], ['cast', '角色', 'person'], ['voice', '配音', 'wave'], ['link', '接口', 'plug'], ['wall', '画廊', 'frames'], ['set', '设置', 'gear']];
 export const ASSETS = new URL('./assets/', import.meta.url).href;
@@ -307,16 +308,15 @@ function castPage(page) {
     here.length ? h('div', {class: 'casts'}, here.map(one)) : h('div', {class: 'empty'}, pegs(), h('p', {}, '这张角色卡还没有人物设定。点「从设定里读」让模型建好，也可以自己加；配一次图也会自动建。')), rest.length ? [h('div', {class: 'group'}, h('h2', {}, '别的角色卡')), h('div', {class: 'casts'}, rest.map(one))] : '');
 }
 function castEdit(c, isNew) {
-  const s = app.s, o = structuredClone(c), q = {what: 'draft'}, a = {names: o.aliases.join('、')}; let pic;
-  const refs = () => pic.replaceChildren(...(o.ref ? [h('img', {src: o.ref, alt: '参考图', style: 'max-height:200px;max-width:100%;margin-bottom:8px;border:1px solid var(--line)'}), h('div', {class: 'line'}, btn('换一张', {small: true, onclick: load}), btn('去掉', {small: true, onclick: () => { o.ref = null; refs(); }}))] : [btn('选一张图', {icon: 'frames', small: true, onclick: load})])), load = async () => { const f = await askFile('image/*'); if (!f) return; o.ref = await saveImage(f, {folder: 'huawaiyin-cast', name: 'ref-' + uid()}); refs(); };
+  const s = app.s, o = structuredClone(c), q = {what: 'draft'}, a = {names: o.aliases.join('、')}, picture = castPicture(o, {engineSeg, sample});
   const look = text(o, 'look', {area: 4, placeholder: '英文：年龄、体型、发色发型、瞳色、脸上的特征', ...q}), tags = text(o, 'tags', {area: 3, mono: true, placeholder: '1girl, long hair, black hair, brown eyes', ...q}), wish = {say: ''}, scope = {all: !o.cards.length};
-  const e = slip(isNew ? '加角色' : o.name, () => { pic = h('div'); refs(); return [
+  const e = slip(isNew ? '加角色' : o.name, () => [
     h('div', {class: 'grid2'}, field('名字', text(o, 'name', {placeholder: '和正文里的写法一样', ...q})), field('性别', pick(o, 'sex', [['', '不限'], ['female', '女'], ['male', '男']], q))), field('别的叫法', text(a, 'names', {placeholder: '小夏、林同学', ...q})),
     field('用中文写外貌，让模型整理', h('div', {class: 'line'}, text(wish, 'say', {placeholder: '黑长直，左眼下有颗痣，高个子', ...q}), btn('写', {icon: 'wand', onclick: async () => { if (!wish.say.trim()) throw Error('先写外貌'); Object.assign(o, await writeLook(o.name, wish.say)); look.value = o.look; tags.value = o.tags; }}))),
     field('外貌（英文句子，GPT 和 Banana 用）', look), field('外貌 tag（NovelAI、ComfyUI 用）', tags), field('这个人的负面 tag', text(o, 'negative', {mono: true, ...q})),
-    h('div', {class: 'block'}, h('h3', {}, '参考图'), pic, toggle(o, 'useRef', '画这个人时带上参考图', {hint: 'GPT 和 Banana 会照着它的脸画；NovelAI 和 ComfyUI 只看文字', ...q})),
-    h('div', {class: 'block'}, h('h3', {}, '音色'), voicePicker(o.voice, v => { o.voice = v; }, () => o)), h('div', {class: 'block'}, toggle(scope, 'all', '所有角色卡里都用', {hint: '关着就只在建他的那张角色卡里生效', ...q}))]; },
-  api => [!isNew && btn('删除', {icon: 'trash', kind: 'danger', onclick: async () => { if (await sure('删除角色', `「${c.name}」的外貌和音色会一起删掉。`)) { s.cast = s.cast.filter(x => x.id !== c.id); save('cast'); api.close(); again(); } }}), h('span', {class: 'gap'}), btn('保存', {kind: 'main', onclick: () => { if (!o.name.trim()) throw Error('写上名字'); o.name = o.name.trim(); o.aliases = a.names.split(/[、,，\n]/).map(x => x.trim()).filter(Boolean); o.cards = scope.all ? [] : o.cards.length ? o.cards : cardKey() ? [cardKey()] : []; delete o.auto; if (isNew) s.cast.push(o); else Object.assign(c, o); save('cast'); applyInline(); api.close(); again(); }})]); return e;
+    h('div', {class: 'block'}, h('h3', {}, '参考图'), picture.el, toggle(o, 'useRef', '画这个人时带上参考图', {hint: 'GPT 和 Banana 会照着它的脸画；NovelAI 和 ComfyUI 只看文字', ...q})),
+    h('div', {class: 'block'}, h('h3', {}, '音色'), voicePicker(o.voice, v => { o.voice = v; }, () => o)), h('div', {class: 'block'}, toggle(scope, 'all', '所有角色卡里都用', {hint: '关着就只在建他的那张角色卡里生效', ...q}))],
+  api => [!isNew && btn('删除', {icon: 'trash', kind: 'danger', onclick: async () => { if (await sure('删除角色', `「${c.name}」的外貌和音色会一起删掉。`)) { s.cast = s.cast.filter(x => x.id !== c.id); save('cast'); api.close(); again(); } }}), h('span', {class: 'gap'}), btn('保存', {kind: 'main', onclick: () => { if (!o.name.trim()) throw Error('写上名字'); if (picture.busy()) throw Error('参考图还在画，等它画好或者点「停下」再保存'); o.name = o.name.trim(); o.aliases = a.names.split(/[、,，\n]/).map(x => x.trim()).filter(Boolean); o.cards = scope.all ? [] : o.cards.length ? o.cards : cardKey() ? [cardKey()] : []; delete o.auto; if (isNew) s.cast.push(o); else Object.assign(c, o); save('cast'); applyInline(); api.close(); again(); }})], {onclose: () => picture.close()}); return e;
 }
 async function writeLook(name, words) { const j = readJson(await ask(app.s, [{role: 'system', content: '把人物外貌整理成文生图能用的固定外貌。只写年龄感、体型、发色发型、瞳色、脸上的特征，不写衣服、表情、动作。没说到的按常理补全，以后每张图都用它。只输出 JSON：{"sex":"female 或 male","look":"英文句子，20～40 词","tags":"danbooru tag，开头写 1girl 或 1boy，8～15 个"}'}, {role: 'user', content: `${name ? name + '：' : ''}${words}`}])); return {sex: /^f/i.test(j.sex) ? 'female' : /^m/i.test(j.sex) ? 'male' : '', look: String(j.look || ''), tags: String(j.tags || '')}; }
 

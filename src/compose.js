@@ -33,6 +33,23 @@ export function planRefs(shot = {}, cast = []) {
   return out;
 }
 
+/** 角色参考图的画面。照外貌画是一张设定图；base 是垫着一张图画：人和构图都照它，只换画风（styled）或只改 note 说的地方。 */
+export function castShot(c, {base = false, note = '', styled = true} = {}) {
+  const more = clean(note), title = `${clean(c.name) || '角色'} 参考图`;
+  if (base) return {
+    title, aspect: 'auto', tags: '', people: [],
+    scene: styled
+      ? `Repaint all of image 1 from scratch in the ART STYLE above, so that nothing of its old drawing style is left: every surface, hair strand, eye and shadow is made the way the ART STYLE describes. It must still be recognised at once as the same person: same face shape and features, hairstyle, hair colour, eye colour, marks on the face, expression, clothes and accessories. Keep the pose, framing and background.${more ? ` Besides the style, change this: ${more}` : ''}`
+      : `Change only this in image 1 and leave everything else exactly as it is: ${more}`,
+  };
+  const who = {female: 'one female character', male: 'one male character'}[c.sex] || 'one character';
+  return {
+    title, aspect: 'portrait', people: [{name: c.name, act: '', tags: '', at: ''}],
+    scene: `Character reference picture of ${who}, alone: upper body, facing the viewer, calm natural expression, the whole face and hair clearly visible, simple clothes that suit the character, plain light background, soft even light.${more ? ` Where it differs, this request comes first: ${more}` : ''}`,
+    tags: joinTags('solo, upper body, looking at viewer, straight-on, simple background, white background', more || 'shirt'),
+  };
+}
+
 const WHERE = {left: 'on the left', right: 'on the right', center: 'in the centre', front: 'in the foreground', back: 'in the background'};
 
 /** 读句子的模型（GPT、Banana、聊天式出图）。画风放最前：放在后面会被画面描述里的词带跑。 */

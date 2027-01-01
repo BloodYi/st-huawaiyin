@@ -111,6 +111,15 @@ const sleep = (ms, signal) => new Promise((ok, no) => {
   signal?.addEventListener('abort', stop, {once: true});
 });
 const MIME_OF = {png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif'};
+/** 把一张垫图缩小、转成接口要的样子。raw 可以是刚选的文件，不必先传进酒馆。 */
+export async function packRef(raw, {role = 'edit', note = '', path = ''} = {}) {
+  if (!await imageKind(raw)) throw Error('文件不是有效的图片');
+  const [w, h] = await imageDimensions(raw);
+  const small = await shrink(raw, {max: 1280, type: 'image/jpeg', quality: .88});
+  const outKind = await imageKind(small);
+  if (!outKind) throw Error('图片转换结果无效');
+  return {kind: 'ref', role, note, path, image: await blobToBase64(small), type: MIME_OF[outKind] || 'image/jpeg', ...(w > 0 && h > 0 ? {w, h} : {})};
+}
 export async function refsOf(shot, cast, signal) {
   if (shot?.refs != null) {
     if (!Array.isArray(shot.refs)) throw Error('参考图配置格式无效，请重新选择参考图');
@@ -137,14 +146,7 @@ export async function refsOf(shot, cast, signal) {
       }
     } else {
       try {
-        const raw = await imageBlob(item.path, {signal});
-        const rawKind = await imageKind(raw);
-        if (!rawKind) throw Error('文件不是有效的图片');
-        const [w, h] = await imageDimensions(raw);
-        const small = await shrink(raw, {max: 1280, type: 'image/jpeg', quality: .88});
-        const outKind = await imageKind(small);
-        if (!outKind) throw Error('图片转换结果无效');
-        out.push({kind: 'ref', role: item.role, note: item.note, path: item.path, image: await blobToBase64(small), type: MIME_OF[outKind] || 'image/jpeg', ...(w > 0 && h > 0 ? {w, h} : {})});
+        out.push(await packRef(await imageBlob(item.path, {signal}), item));
       } catch (err) {
         if (signal?.aborted || err?.name === 'AbortError') throw err;
         throw Error(`参考图加载失败（${REF_ROLE_NAMES[item.role] || '参考图'}：${err?.message || '打不开'}），已取消本次出图以免按纯文生图扣费`);
