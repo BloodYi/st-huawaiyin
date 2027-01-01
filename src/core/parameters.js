@@ -127,9 +127,9 @@ export const elevenBase=c=>{
  return raw.replace(/\/+$/,'').replace(/\/v[12]$/i,'');
 };
 // Which models Fish's compat endpoint (the one web pages may call) serves. GET /compat/v1/models is read once a page
-// (Providers.fishCatalog); until then, the list as checked on 2026-10-14. A model not there (drama-3 so far) goes to
-// Fish's own /v1/tts, which answers no CORS preflight: through a relay, or through the tavern's proxy (enableCorsProxy).
-let fishCompat=new Set(['s2.1-pro','s2.1-pro-free','s2-pro','s1']);
+// (Providers.fishCatalog) when a model is not in this list, as checked on 2027-01-01: every model of ours is served. One
+// that is not goes to Fish's own /v1/tts: through a relay, or through the tavern's proxy (enableCorsProxy).
+let fishCompat=new Set(['s3-pro','s3-pro-free','s2.1-pro','s2.1-pro-free','s2-pro','s1','drama-3']);
 /** The compat endpoint's catalog as read (ids like fish-audio/s1); true when it changed what goes where. */
 export function setFishCompat(ids){const next=new Set((ids||[]).map(id=>String(id).replace(/^fish-audio\//,'')).filter(Boolean));if(!next.size)return false;const changed=catalogs.fish.models.some(m=>next.has(m)!==fishCompat.has(m));fishCompat=next;return changed;}
 /** Whether this connection's model is sent to Fish's own /v1/tts (an OpenAI-form relay takes every model its own way). */
@@ -146,9 +146,9 @@ export const FISH_PROXY_NOTE='这个模型现在只在 Fish 自己的接口上�
 /** TauriTavern (the tavern as a phone and desktop app, Rust instead of Node) has a /proxy/ since 2.5.0. An older one gives
 // extensions no way to reach a page without CORS: a model only on Fish's /v1/tts needs a newer one or a relay there. */
 export const tauriTavern=(host=globalThis)=>!!host?.__TAURITAVERN__;
-export const FISH_TAURI_NOTE='drama-3 现在只在 Fish 自己的接口上，网页不能直接调用，要借酒馆转发，而这个 TauriTavern 没有能用的转发：更新到 2.5.0 或更新的版本就有了，插件会自动用上。不想更新就在 Fish 引擎的「中转」里填一个 Fish 格式的中转。其他 Fish 模型（s2.1-pro 这些）是直连的，不受影响。';
+export const FISH_TAURI_NOTE='这个模型现在只在 Fish 自己的接口上，网页不能直接调用，要借酒馆转发，而这个 TauriTavern 没有能用的转发：更新到 2.5.0 或更新的版本就有了，插件会自动用上。不想更新就在 Fish 引擎的「中转」里填一个 Fish 格式的中转。也可以换成 s3-pro、s2.1-pro 这些直连的模型。';
 /** What the tavern's proxy answered when it is not there (an app tavern's own page, a script, plain text). */
-export const FISH_PROXY_PAGE='酒馆的转发返回的不是声音，而是酒馆自己的网页或代码：这个酒馆没有能用的转发（TauriTavern 要更新到 2.5.0 或更新的版本才有）。更新酒馆，或者在 Fish 引擎的「中转」里填一个 Fish 格式的中转，drama-3 就能用；其他 Fish 模型不受影响。';
+export const FISH_PROXY_PAGE='酒馆的转发返回的不是声音，而是酒馆自己的网页或代码：这个酒馆没有能用的转发（TauriTavern 要更新到 2.5.0 或更新的版本才有）。更新酒馆，或者在 Fish 引擎的「中转」里填一个 Fish 格式的中转，也可以换成 s3-pro、s2.1-pro 这些直连的模型。';
 export const FISH_NATIVE_REFS='这个模型走 Fish 自己的接口，那里不能这样带参考音频：在「接口 → Fish Audio」里去掉参考音频，音色编号填 Fish 的音色 ID';
 export const fishBase=c=>{
  const raw=typeof c?.relay==='string'?c.relay.trim():'';

@@ -1,6 +1,7 @@
 // 配音：接口层使用 Providers（Fish / MiniMax / ElevenLabs / MiMo / 豆包 / 自己的接口），这里管选音色、参考音频存储、缓存和播放。
 import {Providers, buildRequest} from './core/providers.js';
 import {customSlots} from './core/custom-voice.js';
+import {TTSParameters as P} from './core/parameters.js';
 import {effectChain} from './core/voice-fx.js';
 import {sha256Hex} from './core/hash.js';
 import {castOf} from './compose.js';
@@ -178,18 +179,26 @@ export function speechRequest(s, line, voice, references = new Map()) {
   return buildRequest(voice.engine, conn, route, {text: line.text, emotion: line.mood || 'calm', role: line.who, translation: line.say}, references);
 }
 
+/** Fish 的模型不在自带的直连名单里时，先读一次它的公开名单，能直连就直连；读不到照旧借酒馆转发。名单里有的不用等。 */
+export async function fishRoute(s, voice) {
+  const c = s.voice.conns.fish;
+  if (voice.engine === 'fish' && P.fishNative({...c, model: voice.model || c.model})) await providers.fishCatalog();
+}
+
 const making = new Map(), cacheGen = new Map();
 /** 一句话的声音；做过的直接拿缓存，同一句并发共用请求且各自取消互不影响，fresh 强刷版本不回退。 */
 export async function speech(s, line, {signal, fresh = false} = {}) {
   const voice = voiceFor(s, line);
   if (!voice) throw Object.assign(Error(`还没有给「${line.who || '这句话'}」选音色`), {code: 'NO_VOICE', who: line.who});
   const refs = await loadRefMap(s, voice.engine);
+  await fishRoute(s, voice);
   const request = speechRequest(s, line, voice, refs);
   const cacheKey = scopePrefix(s.scope) + await sha256Hex(JSON.stringify(request));
   if (!fresh) {
     const old = await recall(cacheKey);
     if (old) return Object.assign(old, {__cacheKey: cacheKey});
   }
+  if (signal?.aborted) throw new DOMException('已停止', 'AbortError');
   let entry = !fresh ? making.get(cacheKey) : null;
   if (!entry) {
     const gen = (cacheGen.get(cacheKey) || 0) + 1;
@@ -203,7 +212,6 @@ export async function speech(s, line, {signal, fresh = false} = {}) {
     entry = {gen, ctrl, subs, promise};
     making.set(cacheKey, entry);
   }
-  if (signal?.aborted) throw new DOMException('已停止', 'AbortError');
   const token = {};
   entry.subs.add(token);
   if (!signal) return entry.promise.finally(() => entry.subs.delete(token));

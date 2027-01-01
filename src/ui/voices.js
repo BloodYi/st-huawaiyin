@@ -3,7 +3,7 @@ import {app, castHere, save} from '../app.js';
 import {castOf} from '../compose.js';
 import {uid, VOICE_ENGINES, VOICE_NAMES} from '../settings.js';
 import {TTSParameters as P} from '../core/parameters.js';
-import {hasPlayableVoice, loadRefMap, pickVoice, player, providers, speechRequest} from '../voice.js';
+import {fishRoute, hasPlayableVoice, loadRefMap, pickVoice, player, providers, speechRequest} from '../voice.js';
 import {cardKey} from '../app.js';
 import {say} from '../tavern.js';
 import {btn, field, h, icon, number, pick, text} from './kit.js';
@@ -12,6 +12,7 @@ import {slip} from './shell.js';
 const SAY = {zh: '你来啦，我等你好久了。', ja: 'やっと来てくれたんだね、ずっと待ってたよ。', en: "You're finally here. I've been waiting for you.", ko: '드디어 왔네, 한참 기다렸어.', yue: '你終於嚟喇，我等咗你好耐。'};
 export const tryVoice = (voice, line = {}) => player.play('try:' + (voice.voice || voice.engine), async signal => {
   const refs = await loadRefMap(app.s, voice.engine);
+  await fishRoute(app.s, voice);
   return providers.synthesize(speechRequest(app.s, {who: '试听', mood: '开心', text: SAY[app.s.voice.language], say: SAY.zh, ...line}, voice, refs), signal);
 }).catch(e => say(e.message, 'error'));
 
