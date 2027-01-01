@@ -129,8 +129,14 @@ const unshieldMacros = s => String(s || '').replace(/\{\u200B\{/g, '{{').replace
 let rawTurn = Promise.resolve();
 const runRawSerial = fn => { const next = rawTurn.catch(() => {}).then(fn); rawTurn = next.catch(() => {}); return next; };
 
+const AGY_HELD = /后台静默扩展请求|background_extension_blocked/;
 /** 三种来源：酒馆现在用的模型、酒馆的某个连接配置、自己填的接口。 */
-export async function ask(settings, messages, {signal, maxTokens, details = false} = {}) {
+export async function ask(settings, messages, options) {
+  try { return await askModel(settings, messages, options); }
+  catch (e) { if (AGY_HELD.test(`${e?.message} ${e?.cause?.message || ''} ${JSON.stringify(e?.cause?.error || '')}`)) throw Error('现在连的是 AGY 桥接，它不让插件在后台用模型。到「接口 → 提示词模型」改选别的酒馆连接，或者自己填一个接口');
+    if (settings.writer.source === 'tavern' && /\bstatus 403\b|^Forbidden$/.test(e?.message)) throw Error('酒馆现在连着的模型拒绝了这次请求（403）。连着 AGY 桥接时就会这样：到「接口 → 提示词模型」改选别的酒馆连接，或者自己填一个接口'); throw e; }
+}
+async function askModel(settings, messages, {signal, maxTokens, details = false} = {}) {
   const w = settings.writer, c = ctx(), room = maxTokens || w.maxTokens || 6000;
   if (w.source === 'api') {
     if (!w.url || !w.model) throw Error('提示词模型还没填好：到「接口 → 提示词」填地址、密钥并选一个模型');

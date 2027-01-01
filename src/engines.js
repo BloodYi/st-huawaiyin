@@ -180,12 +180,14 @@ async function sd(conn, key, path, {method = 'GET', body, signal} = {}) {
 }
 
 // ---------- 读模型、测连接（都不出图、不花钱） ----------
+/** NovelAI 还剩多少。中转不提供查询时给 null。 */
+export const naiQuota = ({conn, key, signal}) => naiClient(conn, key).subscription(anySignal(signal, timeoutSignal(30000))).catch(e => { if (e.status === 404 && conn.url) return null; throw e; });
 const IMAGE_MODEL = /image|banana|dall|imagen|flux|seedream|kolors|sd-|stable|midjourney|wan|qwen-image|grok.*imag|painter/i;
 /** {models: [{id, name}], note} */
 export async function catalog({engine, conn, key, signal}) {
   const sig = anySignal(signal, timeoutSignal(30000));
   if (engine === 'nai') {
-    const sub = await naiClient(conn, key).subscription(sig).catch(e => { if (e.status === 404 && conn.url) return null; throw e; });
+    const sub = await naiQuota({conn, key, signal});
     if (!sub) return {models: [], note: '中转能连上，但它不提供订阅查询（无法确认是否扣点数）'};
     const [w, h] = conn.portrait || [832, 1216];
     const probeParams = conn.free ? guardParams({model: conn.model, width: w, height: h, steps: conn.steps}) : {model: conn.model, width: w, height: h, steps: conn.steps};
