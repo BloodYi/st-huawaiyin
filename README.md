@@ -167,7 +167,6 @@ npm run build   # src/ 打包成 index.js
 
 ## 来源和许可
 
-- `src/core/` 来自 [st-iphonie-pg-banana](https://github.com/BloodYi/st-iphonie-pg-banana)，原作是 [ST-iPhonie](https://github.com/hey8v0/ST-iPhonie)，感谢 hey8v0 和各位贡献者。原仓库没有写许可证，所以这部分的权利仍归原作者，本仓库也没有另加许可证。
 - 做之前看过这些插件的思路，没有使用它们的代码和预设：[st-chatu8 智绘姬](https://github.com/damoshen123/st-chatu8)、Meow-Text-to-Image、ST-BaiBai-Image、ST-ImageProviderExtensions、SillyTavern-ComfyUI-Lora-TextToImage、st-novelai-imagegen。
 - `src/vendor/fflate.js` 是 [fflate](https://github.com/101arrowz/fflate)（MIT），许可全文在 `src/vendor/fflate-license.txt`。
 - 标题字体是[得意黑](https://github.com/atelier-anchor/smiley-sans)的子集（SIL OFL 1.1），许可全文在 `assets/title-license.txt`。
